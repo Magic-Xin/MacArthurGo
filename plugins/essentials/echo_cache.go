@@ -8,8 +8,9 @@ import (
 )
 
 type EchoCache struct {
-	Value structs.MessageStruct
-	Time  int64
+	Value        structs.MessageStruct
+	Time         int64
+	FallbackText string
 }
 
 var cache sync.Map
@@ -20,6 +21,15 @@ func SetCache(key string, value EchoCache) {
 
 func GetCache(key string) (EchoCache, bool) {
 	value, ok := cache.Load(key)
+	if !ok {
+		return EchoCache{}, false
+	}
+	entry, ok := value.(EchoCache)
+	return entry, ok
+}
+
+func TakeCache(key string) (EchoCache, bool) {
+	value, ok := cache.LoadAndDelete(key)
 	if !ok {
 		return EchoCache{}, false
 	}

@@ -85,6 +85,9 @@ Integration tests live in the top-level `test/` directory. Package-level tests l
   for example `[gemini-4-argon] [medium] answer:`.
   Quoted messages also appear with their original sender before the prompt.
   The same options work when replying to an earlier message.
+- If OneBot reports a failed group forward, the bot replies to the original
+  request with the same complete answer in one normal message, preserving the
+  `[model] [effort] answer:` heading. Duplicate failure receipts do not resend it.
 - Without a level, reasoning defaults to `medium`, matching the official default
   for both models. `mid` is displayed as `medium`.
   Thinking remains enabled; thought summaries are not requested or included in replies.

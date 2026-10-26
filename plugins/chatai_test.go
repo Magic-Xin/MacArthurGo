@@ -2,11 +2,14 @@ package plugins
 
 import (
 	"MacArthurGo/plugins/chatai"
+	"MacArthurGo/plugins/essentials"
 	"MacArthurGo/structs"
 	"MacArthurGo/structs/cqcode"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -21,7 +24,7 @@ func TestChatAIGeminiForwardKeepsPromptAndAnswer(t *testing.T) {
 			origin := &structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123, UserId: 456, CleanMessage: []cqcode.ArrayMessage{*cqcode.Text("original prompt")}}
 			origin.Sender.Nickname = "nickname"
 			origin.Sender.Card = "群名片"
-			plugin.sendGeminiTextResponse(origin, responses, "response-echo", send)
+			plugin.sendGeminiTextResponse(origin, responses, send)
 			var action struct {
 				Action, Echo string
 				Params       structs.GroupForward
@@ -29,7 +32,8 @@ func TestChatAIGeminiForwardKeepsPromptAndAnswer(t *testing.T) {
 			if err := json.Unmarshal(<-send, &action); err != nil {
 				t.Fatal(err)
 			}
-			if action.Action != "send_group_forward_msg" || action.Echo != "response-echo" || action.Params.GroupId != 123 || len(action.Params.Messages) != len(responses)+1 {
+			t.Cleanup(func() { essentials.TakeCache(action.Echo) })
+			if action.Action != "send_group_forward_msg" || !strings.HasPrefix(action.Echo, "geminiforward|88|") || action.Params.GroupId != 123 || len(action.Params.Messages) != len(responses)+1 {
 				t.Fatalf("forward = %#v", action)
 			}
 			prompt := action.Params.Messages[0]
@@ -49,7 +53,7 @@ func TestChatAIGeminiPrivateAnswer(t *testing.T) {
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
 	responses := []string{"[gemini-4-argon] [medium] answer:\nanswer"}
-	plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "private", UserId: 42}, responses, "", send)
+	plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "private", UserId: 42}, responses, send)
 	var action struct {
 		Action string
 		Params structs.Message
@@ -59,6 +63,116 @@ func TestChatAIGeminiPrivateAnswer(t *testing.T) {
 	}
 	if action.Action != "send_msg" || len(action.Params.Message) != 1 || action.Params.Message[0].Data["text"] != responses[0] {
 		t.Fatalf("private reply = %#v", action)
+	}
+}
+
+func TestChatAIGeminiForwardFailureRepliesWithFullAnswerOnce(t *testing.T) {
+	for _, test := range []struct {
+		name, model, effort, status string
+		retcode                     int
+	}{
+		{"pro failed", chatai.GeminiProModel, "high", "failed", 1200},
+		{"flash failed", chatai.GeminiFlashModel, "medium", "failed", 0},
+		{"nonzero retcode", chatai.GeminiProModel, "low", "ok", 1200},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plugin := &ChatAI{groupForward: true, panGu: true}
+			origin := &structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123, UserId: 456,
+				CleanMessage: []cqcode.ArrayMessage{*cqcode.Text("original prompt")}}
+			answer := "[" + test.model + "] [" + test.effort + "] answer:\n" + strings.Repeat("中文English🙂\n", 1000)
+			send := make(chan []byte, 2)
+			plugin.sendGeminiTextResponse(origin, []string{answer}, send,
+				&structs.MessageStruct{UserId: 789, MessageId: 42, CleanMessage: []cqcode.ArrayMessage{*cqcode.Text("quoted source")}})
+			var forward struct {
+				Echo   string
+				Params structs.GroupForward
+			}
+			if err := json.Unmarshal(<-send, &forward); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { essentials.TakeCache(forward.Echo) })
+			wantAnswer := forward.Params.Messages[len(forward.Params.Messages)-1].Data.Content[0].Data["text"]
+			// An asynchronous acknowledgement is not a failed send.
+			plugin.ReceiveEcho(&structs.EchoMessageStruct{Echo: forward.Echo, Status: "async", Retcode: 1}, send)
+			if _, ok := essentials.GetCache(forward.Echo); !ok || len(send) != 0 {
+				t.Fatal("asynchronous acknowledgement consumed the answer or triggered a fallback")
+			}
+			failure := &structs.EchoMessageStruct{Echo: forward.Echo, Status: test.status, Retcode: test.retcode, Wording: "发送转发消息失败"}
+			plugin.ReceiveEcho(failure, send)
+			var reply struct {
+				Action, Echo string
+				Params       structs.Message
+			}
+			select {
+			case payload := <-send:
+				if err := json.Unmarshal(payload, &reply); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				t.Fatal("missing fallback answer")
+			}
+			if reply.Action != "send_msg" || reply.Echo != "" || reply.Params.GroupId != origin.GroupId || len(reply.Params.Message) != 2 || reply.Params.Message[0].Type != "reply" || reply.Params.Message[0].Data["id"] != "88" || reply.Params.Message[1].Type != "text" || reply.Params.Message[1].Data["text"] != wantAnswer {
+				t.Fatalf("fallback must reply once with the exact forwarded answer: %#v", reply)
+			}
+			if _, ok := essentials.GetCache(forward.Echo); ok {
+				t.Fatal("failed forward retained its cached answer")
+			}
+			plugin.ReceiveEcho(failure, send)
+			plugin.ReceiveEcho(&structs.EchoMessageStruct{Echo: reply.Echo, Status: "failed", Retcode: 1200}, send)
+			if len(send) != 0 {
+				t.Fatal("duplicate failure or failed fallback sent another reply")
+			}
+		})
+	}
+}
+
+func TestChatAIGeminiForwardSuccessReleasesAnswer(t *testing.T) {
+	plugin := &ChatAI{groupForward: true}
+	send := make(chan []byte, 1)
+	plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123},
+		[]string{"[gemini-4-argon] [medium] answer:\nanswer"}, send)
+	var forward struct{ Echo string }
+	if err := json.Unmarshal(<-send, &forward); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { essentials.TakeCache(forward.Echo) })
+	if _, ok := essentials.GetCache(forward.Echo); !ok {
+		t.Fatal("forward answer was not cached")
+	}
+	plugin.ReceiveEcho(&structs.EchoMessageStruct{Echo: forward.Echo, Status: "ok"}, send)
+	plugin.ReceiveEcho(&structs.EchoMessageStruct{Echo: forward.Echo, Status: "failed", Retcode: 1200}, send)
+	if _, ok := essentials.GetCache(forward.Echo); ok || len(send) != 0 {
+		t.Fatal("successful forward retained its answer or triggered a fallback")
+	}
+}
+
+func TestChatAIGeminiForwardFailuresStayWithTheirRequest(t *testing.T) {
+	plugin := &ChatAI{groupForward: true}
+	send := make(chan []byte, 2)
+	var echoes []string
+	for _, groupID := range []int64{123, 456} {
+		plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: groupID},
+			[]string{"[gemini-4-argon] [medium] answer:\n" + strconv.FormatInt(groupID, 10)}, send)
+		var forward struct{ Echo string }
+		if err := json.Unmarshal(<-send, &forward); err != nil {
+			t.Fatal(err)
+		}
+		echoes = append(echoes, forward.Echo)
+		t.Cleanup(func() { essentials.TakeCache(forward.Echo) })
+	}
+	if echoes[0] == echoes[1] {
+		t.Fatal("requests with the same message ID shared an echo")
+	}
+	for i := len(echoes) - 1; i >= 0; i-- {
+		plugin.ReceiveEcho(&structs.EchoMessageStruct{Echo: echoes[i], Status: "failed", Retcode: 1200}, send)
+		var reply struct{ Params structs.Message }
+		if err := json.Unmarshal(<-send, &reply); err != nil {
+			t.Fatal(err)
+		}
+		wantGroup := []int64{123, 456}[i]
+		if reply.Params.GroupId != wantGroup || reply.Params.Message[1].Data["text"] != "[gemini-4-argon] [medium] answer:\n"+strconv.FormatInt(wantGroup, 10) {
+			t.Fatalf("fallback was matched to the wrong request: %#v", reply)
+		}
 	}
 }
 
@@ -72,7 +186,7 @@ func TestChatAIGeminiForwardKeepsQuotedSource(t *testing.T) {
 	origin.Sender.Nickname = "request nickname"
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
-	plugin.sendGeminiTextResponse(origin, []string{"[gemini-4-argon] [high] answer:\nanswer"}, "", send, geminiQuotedSource(&sourceEcho))
+	plugin.sendGeminiTextResponse(origin, []string{"[gemini-4-argon] [high] answer:\nanswer"}, send, geminiQuotedSource(&sourceEcho))
 	var action struct {
 		Echo   string
 		Params structs.GroupForward
@@ -80,6 +194,7 @@ func TestChatAIGeminiForwardKeepsQuotedSource(t *testing.T) {
 	if err := json.Unmarshal(<-send, &action); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { essentials.TakeCache(action.Echo) })
 	if len(action.Params.Messages) != 3 {
 		t.Fatalf("quoted forward nodes = %#v", action.Params.Messages)
 	}
