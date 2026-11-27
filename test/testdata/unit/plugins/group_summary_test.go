@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -267,7 +268,7 @@ func TestGroupSummaryCountAndCooldownPersistence(t *testing.T) {
 	if err := plugin.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(filepath.Join(dir, "summary.db")); err != nil || info.Mode().Perm() != 0600 {
+	if info, err := os.Stat(filepath.Join(dir, "summary.db")); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 		t.Fatalf("database permissions = %v, err = %v", info, err)
 	}
 	reopened := newTestGroupSummary(t, dir, &clock, captured)

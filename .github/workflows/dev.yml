@@ -57,7 +57,7 @@ jobs:
 
       - name: Test
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: go test ./...
+        run: go run ./test/runner -count=1
 
       - name: Build and package
         shell: bash

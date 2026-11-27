@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -108,7 +109,7 @@ func TestSaveBiliLoginInfoRestrictsExistingFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0600 {
+	if got := info.Mode().Perm(); runtime.GOOS != "windows" && got != 0600 {
 		t.Errorf("file permissions = %#o, want 0600", got)
 	}
 	data, err := os.ReadFile(path)
