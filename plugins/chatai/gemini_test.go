@@ -108,7 +108,7 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 				}
 				wantTexts := []string{test.wantPrompt}
 				if test.quoted {
-					wantTexts = append(wantTexts, "quoted source")
+					wantTexts = append([]string{"quoted source"}, wantTexts...)
 				}
 				if !reflect.DeepEqual(texts, wantTexts) {
 					t.Errorf("sent texts = %#v, want %#v", texts, wantTexts)

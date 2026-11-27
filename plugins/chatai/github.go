@@ -98,15 +98,19 @@ type Results struct {
 }
 
 func (c *Github) RequireAnswer(str string, model string) []string {
+	return c.RequireConversation([]TextMessage{{Role: RoleUser, Content: str}}, model)
+}
+
+func (c *Github) RequireConversation(conversation []TextMessage, model string) []string {
 	const api = "https://models.inference.ai.azure.com/chat/completions"
 
 	var res []string
 
 	payload, err := json.Marshal(struct {
-		Messages []map[string]string `json:"messages"`
-		Model    string              `json:"model"`
+		Messages []TextMessage `json:"messages"`
+		Model    string        `json:"model"`
 	}{
-		Messages: []map[string]string{{"role": "user", "content": str}},
+		Messages: conversation,
 		Model:    model,
 	})
 	if err != nil {

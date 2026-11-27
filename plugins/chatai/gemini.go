@@ -85,44 +85,41 @@ func (g *Gemini) RequireAnswer(message []cqcode.ArrayMessage, messageID int64, m
 }
 
 func (g *Gemini) RequireEchoAnswer(originMessage, echoMessage []cqcode.ArrayMessage, modelName string) []string {
+	return g.RequireConversation(originMessage, []Turn{{Role: RoleUser, Content: echoMessage}}, modelName)
+}
+
+func (g *Gemini) RequireConversation(originMessage []cqcode.ArrayMessage, history []Turn, modelName string) []string {
 	originMessage, thinkingLevel := parseGeminiThinking(originMessage, modelName)
-	var parts []*genai.Part
-
-	for _, msg := range originMessage {
-		switch msg.Type {
-		case "image":
-			if url, ok := msg.Data["url"].(string); ok {
-				if data, imgType, err := g.ImageProcessing(essentials.GetImageData(url)); err == nil {
-					parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
-				} else {
-					log.Printf("Image processing error: %v", err)
+	var contents []*genai.Content
+	for _, turn := range Conversation(history, originMessage) {
+		var parts []*genai.Part
+		for _, msg := range turn.Content {
+			switch msg.Type {
+			case "image":
+				if url, ok := msg.Data["url"].(string); ok {
+					if data, imgType, err := g.ImageProcessing(essentials.GetImageData(url)); err == nil {
+						parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
+					} else {
+						log.Printf("Image processing error: %v", err)
+					}
+				}
+			case "text":
+				if text, ok := msg.Data["text"].(string); ok && text != "" {
+					parts = append(parts, &genai.Part{Text: text})
 				}
 			}
-		case "text":
-			if text, ok := msg.Data["text"].(string); ok && text != "" {
-				parts = append(parts, &genai.Part{Text: text})
-			}
 		}
+		if len(parts) == 0 {
+			continue
+		}
+		role := genai.RoleUser
+		if turn.Role == RoleAssistant {
+			role = genai.RoleModel
+		}
+		contents = append(contents, &genai.Content{Role: role, Parts: parts})
 	}
 
-	for _, msg := range echoMessage {
-		switch msg.Type {
-		case "image":
-			if url, ok := msg.Data["url"].(string); ok {
-				if data, imgType, err := g.ImageProcessing(essentials.GetImageData(url)); err == nil {
-					parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
-				} else {
-					log.Printf("Image processing error: %v", err)
-				}
-			}
-		case "text":
-			if text, ok := msg.Data["text"].(string); ok {
-				parts = append(parts, &genai.Part{Text: text})
-			}
-		}
-	}
-
-	resp, err := g.GetResponse(parts, modelName, thinkingLevel)
+	resp, err := g.getConversationResponse(contents, modelName, thinkingLevel)
 	if err != nil {
 		log.Printf("Get response error: %v", err)
 	}
@@ -131,6 +128,10 @@ func (g *Gemini) RequireEchoAnswer(originMessage, echoMessage []cqcode.ArrayMess
 }
 
 func (g *Gemini) GetResponse(parts []*genai.Part, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
+	return g.getConversationResponse([]*genai.Content{{Role: genai.RoleUser, Parts: parts}}, modelName, thinkingLevel)
+}
+
+func (g *Gemini) getConversationResponse(contents []*genai.Content, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
 	ctx := context.Background()
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:      g.ApiKey,
@@ -142,7 +143,6 @@ func (g *Gemini) GetResponse(parts []*genai.Part, modelName string, thinkingLeve
 		return geminiErrorResponse(modelName, thinkingLevel, fmt.Sprintf("Gemini client error: %v", err)), err
 	}
 
-	contents := []*genai.Content{{Parts: parts}}
 	config := &genai.GenerateContentConfig{
 		SafetySettings: []*genai.SafetySetting{
 			{

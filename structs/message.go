@@ -8,6 +8,7 @@ import (
 )
 
 type MessageStruct struct {
+	SelfId      int64  `json:"self_id"`
 	Time        int64  `json:"time"`
 	PostType    string `json:"post_type"`
 	MessageType string `json:"message_type"`
@@ -78,6 +79,7 @@ type EchoMessageStruct struct {
 		Time        int64  `json:"time"`
 		MessageType string `json:"message_type"`
 		MessageId   int64  `json:"message_id"`
+		GroupId     int64  `json:"group_id"`
 		Sender      struct {
 			UserId   int64  `json:"user_id"`
 			Nickname string `json:"nickname"`

@@ -2,15 +2,17 @@ package essentials
 
 import (
 	"MacArthurGo/structs"
+	"MacArthurGo/structs/cqcode"
 	"context"
 	"sync"
 	"time"
 )
 
 type EchoCache struct {
-	Value        structs.MessageStruct
-	Time         int64
-	FallbackText string
+	Value           structs.MessageStruct
+	Time            int64
+	FallbackText    string
+	FallbackMessage []cqcode.ArrayMessage
 }
 
 var cache sync.Map

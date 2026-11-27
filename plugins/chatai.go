@@ -10,6 +10,8 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vinta/pangu"
@@ -24,7 +26,11 @@ type ChatAI struct {
 	FullArgs     []string
 	groupForward bool
 	panGu        bool
+	replyMu      sync.Mutex
+	replies      map[string]chatReply
 }
+
+var chatActionSequence atomic.Uint64
 
 func registerChatAI() error {
 	chatGPT := chatai.ChatGPT{
@@ -104,6 +110,9 @@ func registerChatAI() error {
 }
 
 func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
+	if messageStruct == nil {
+		return
+	}
 	if !essentials.CheckArgumentArray(messageStruct.Command, c.FullArgs) {
 		return
 	}
@@ -111,55 +120,52 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 	if len(messageStruct.CleanMessage) < 1 {
 		return
 	}
+	if !essentials.CheckArgumentArray(messageStruct.Command, []string{"/aihelp", "/ai帮助"}) && c.beginChatReply(messageStruct, send) {
+		return
+	}
+	c.answerMessage(messageStruct, nil, send)
+}
 
+func (c *ChatAI) answerMessage(messageStruct *structs.MessageStruct, quoted *chatQuote, send chan<- []byte) {
 	message := messageStruct.CleanMessage
-	textArray := essentials.SplitArgument(message)
-	str := strings.Join(textArray, " ")
+	var history []chatai.Turn
+	if quoted != nil {
+		history = quoted.turns
+	}
+	conversation := chatai.TextMessages(chatai.Conversation(history, message))
 
-	var (
-		res  []string
-		echo string
-	)
+	var res []string
 	if essentials.CheckArgumentArray(messageStruct.Command, c.ChatGPT.Args) && c.ChatGPT.Enabled {
-		res = c.ChatGPT.RequireAnswer(str)
+		res = c.ChatGPT.RequireConversation(conversation)
 	} else if essentials.CheckArgumentArray(messageStruct.Command, c.QWen.Args) && c.QWen.Enabled {
-		res = c.QWen.RequireAnswer(str)
+		res = c.QWen.RequireConversation(conversation)
 	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Gemini.ArgsMap); ok && c.Gemini.Enabled {
-		var action []byte
-		messageID := messageStruct.MessageId
+		var model string
 		switch key {
 		case "flash":
-			res, action = c.Gemini.RequireAnswer(message, messageID, chatai.GeminiFlashModel)
+			model = chatai.GeminiFlashModel
 		case "pro":
-			res, action = c.Gemini.RequireAnswer(message, messageID, chatai.GeminiProModel)
+			model = chatai.GeminiProModel
 		case "image":
-			res, action = c.Gemini.RequireAnswer(message, messageID, chatai.GeminiImageModel)
-		}
-		if action != nil {
-			value := essentials.EchoCache{Value: *messageStruct, Time: time.Now().Unix()}
-			essentials.SetCache(strconv.FormatInt(messageID, 10), value)
-			send <- action
+			model = chatai.GeminiImageModel
+		default:
 			return
 		}
-		echo = "geminisend|" + strconv.FormatInt(messageID, 10)
-		if key == "flash" || key == "pro" {
-			c.sendGeminiTextResponse(messageStruct, res, send)
-			return
-		}
+		res = c.Gemini.RequireConversation(message, history, model)
 	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Github.ArgsMap); ok && c.Github.Enabled {
 		switch key {
 		case "4o":
-			res = c.Github.RequireAnswer(str, "gpt-4o")
+			res = c.Github.RequireConversation(conversation, "gpt-4o")
 		case "o1p":
-			res = c.Github.RequireAnswer(str, "o1-preview")
+			res = c.Github.RequireConversation(conversation, "o1-preview")
 		case "o3m":
-			res = c.Github.RequireAnswer(str, "o3-mini")
+			res = c.Github.RequireConversation(conversation, "o3-mini")
 		case "llama":
-			res = c.Github.RequireAnswer(str, "Meta-Llama-3.1-405B-Instruct")
+			res = c.Github.RequireConversation(conversation, "Meta-Llama-3.1-405B-Instruct")
 		case "phi4":
-			res = c.Github.RequireAnswer(str, "Phi-4")
+			res = c.Github.RequireConversation(conversation, "Phi-4")
 		case "r1":
-			res = c.Github.RequireAnswer(str, "DeepSeek-R1")
+			res = c.Github.RequireConversation(conversation, "DeepSeek-R1")
 		default:
 			return
 		}
@@ -189,73 +195,54 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 	if res == nil {
 		return
 	}
-
-	if c.panGu {
-		for i, r := range res {
-			if strings.HasPrefix(r, "base64://") {
-				continue
-			}
-			res[i] = pangu.SpacingText(r)
-		}
-	}
-
-	if messageStruct.MessageType == "group" && c.groupForward {
-		var data []structs.ForwardNode
-		uin := strconv.FormatInt(messageStruct.UserId, 10)
-		name := messageStruct.Sender.Nickname
-		botID, botName := essentials.Info.Account()
-
-		for _, m := range messageStruct.CleanMessage {
-			if m.Type == "image" {
-				if url, ok := m.Data["url"].(string); ok {
-					m.Data["file"] = essentials.ImageToBase64(url)
-				} else {
-					log.Println("Image get url error")
-				}
-			}
-		}
-
-		data = append(data, *essentials.ConstructForwardNode(uin, name, messageStruct.CleanMessage))
-		for _, r := range res {
-			if strings.HasPrefix(r, "base64://") {
-				data = append(data, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Image(r)}))
-			} else {
-				data = append(data, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(r)}))
-			}
-		}
-		send <- essentials.SendGroupForward(messageStruct, data, echo)
+	if quoted != nil {
+		c.sendChatResponse(messageStruct, res, send, quoted.source)
 	} else {
-		var msg []cqcode.ArrayMessage
-		for _, r := range res {
-			if strings.HasPrefix(r, "base64://") {
-				msg = append(msg, *cqcode.Image(r))
-			} else {
-				msg = append(msg, *cqcode.Text(r))
-			}
-		}
-		send <- essentials.SendMsg(messageStruct, "", msg, false, false, "")
+		c.sendChatResponse(messageStruct, res, send)
 	}
 }
 
-func (c *ChatAI) sendGeminiTextResponse(message *structs.MessageStruct, responses []string, send chan<- []byte, quoted ...*structs.MessageStruct) {
+func (c *ChatAI) sendChatResponse(message *structs.MessageStruct, responses []string, send chan<- []byte, quoted ...*structs.MessageStruct) {
 	if len(responses) == 0 {
 		return
 	}
 	texts := make([]string, len(responses))
 	for i, response := range responses {
 		texts[i] = response
-		if c.panGu {
+		if c.panGu && !strings.HasPrefix(response, "base64://") {
 			texts[i] = pangu.SpacingText(response)
 		}
 	}
-	if message.MessageType == "group" && c.groupForward {
+	var segments []cqcode.ArrayMessage
+	hasImages := false
+	for _, text := range texts {
+		if strings.HasPrefix(text, "base64://") {
+			segments = append(segments, *cqcode.Image(text))
+			hasImages = true
+		} else {
+			segments = append(segments, *cqcode.Text(text))
+		}
+	}
+	hasForward := false
+	for _, source := range quoted {
+		if source != nil && chatForwardID(source.CleanMessage) != "" {
+			hasForward = true
+		}
+	}
+	if (message.MessageType == "group" && c.groupForward) || hasForward {
 		botID, botName := essentials.Info.Account()
+		if botID == "" {
+			botID = strconv.FormatInt(message.SelfId, 10)
+		}
+		if botName == "" {
+			botName = botID
+		}
 		nodes := make([]structs.ForwardNode, 0, len(texts)+len(quoted)+1)
 		for _, source := range append(quoted, message) {
 			if source == nil {
 				continue
 			}
-			content := geminiForwardSourceContent(source.CleanMessage)
+			content := chatForwardSourceContent(source.CleanMessage)
 			if len(content) == 0 {
 				continue
 			}
@@ -269,22 +256,34 @@ func (c *ChatAI) sendGeminiTextResponse(message *structs.MessageStruct, response
 			}
 			nodes = append(nodes, *essentials.ConstructForwardNode(uin, name, content))
 		}
-		for _, text := range texts {
-			nodes = append(nodes, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(text)}))
+		for _, segment := range segments {
+			nodes = append(nodes, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{segment}))
 		}
-		echo := fmt.Sprintf("geminiforward|%d|%d", message.MessageId, time.Now().UnixNano())
-		essentials.SetCache(echo, essentials.EchoCache{
+		echo := fmt.Sprintf("geminiforward|%d|%d", message.MessageId, chatActionSequence.Add(1))
+		entry := essentials.EchoCache{
 			Value:        structs.MessageStruct{MessageType: message.MessageType, GroupId: message.GroupId, UserId: message.UserId, MessageId: message.MessageId},
 			Time:         time.Now().Unix(),
 			FallbackText: strings.Join(texts, "\n\n"),
-		})
-		send <- essentials.SendGroupForward(message, nodes, echo)
+		}
+		if hasImages {
+			entry.FallbackMessage = segments
+		}
+		essentials.SetCache(echo, entry)
+		if message.MessageType == "group" {
+			send <- essentials.SendGroupForward(message, nodes, echo)
+		} else {
+			send <- essentials.SendPrivateForward(message, nodes, echo)
+		}
 		return
 	}
-	send <- essentials.SendMsg(message, strings.Join(texts, "\n\n"), nil, false, false, "")
+	if len(segments) == 1 && segments[0].Type == "text" {
+		send <- essentials.SendMsg(message, texts[0], nil, false, false, "")
+	} else {
+		send <- essentials.SendMsg(message, "", segments, false, false, "")
+	}
 }
 
-func geminiForwardSourceContent(message []cqcode.ArrayMessage) []cqcode.ArrayMessage {
+func chatForwardSourceContent(message []cqcode.ArrayMessage) []cqcode.ArrayMessage {
 	content := make([]cqcode.ArrayMessage, 0, len(message))
 	for _, segment := range message {
 		// The referenced message is included as its own node, so a reply segment
@@ -316,7 +315,7 @@ func geminiForwardSourceContent(message []cqcode.ArrayMessage) []cqcode.ArrayMes
 	return content
 }
 
-func geminiQuotedSource(echo *structs.EchoMessageStruct) *structs.MessageStruct {
+func chatQuotedSource(echo *structs.EchoMessageStruct) *structs.MessageStruct {
 	message := &structs.MessageStruct{UserId: echo.Data.Sender.UserId, CleanMessage: echo.Data.Message}
 	message.Sender.Card = echo.Data.Sender.Card
 	message.Sender.Nickname = echo.Data.Sender.Nickname
@@ -326,7 +325,7 @@ func geminiQuotedSource(echo *structs.EchoMessageStruct) *structs.MessageStruct 
 	return message
 }
 
-func (c *ChatAI) receiveGeminiForwardEcho(echo *structs.EchoMessageStruct, send chan<- []byte) {
+func (c *ChatAI) receiveChatForwardEcho(echo *structs.EchoMessageStruct, send chan<- []byte) {
 	failed := echo.Status == "failed" || (echo.Retcode != 0 && echo.Status != "async")
 	if !failed && echo.Status != "ok" {
 		return
@@ -339,101 +338,24 @@ func (c *ChatAI) receiveGeminiForwardEcho(echo *structs.EchoMessageStruct, send 
 	if reason == "" {
 		reason = echo.Wording
 	}
-	log.Printf("Gemini group forward failed: group=%d message=%d retcode=%d reason=%s; replying with original answer", entry.Value.GroupId, entry.Value.MessageId, echo.Retcode, reason)
-	send <- essentials.SendMsg(&entry.Value, entry.FallbackText, nil, false, true, "")
+	log.Printf("ChatAI forward failed: group=%d message=%d retcode=%d reason=%s; replying with original answer", entry.Value.GroupId, entry.Value.MessageId, echo.Retcode, reason)
+	if entry.FallbackMessage != nil {
+		send <- essentials.SendMsg(&entry.Value, "", entry.FallbackMessage, false, true, "")
+	} else {
+		send <- essentials.SendMsg(&entry.Value, entry.FallbackText, nil, false, true, "")
+	}
 }
 
 func (c *ChatAI) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, send chan<- []byte) {
 	if echoMessageStruct == nil {
 		return
 	}
+	if strings.HasPrefix(echoMessageStruct.Echo, "chataireply|") {
+		c.receiveChatReply(echoMessageStruct, send)
+		return
+	}
 	if strings.HasPrefix(echoMessageStruct.Echo, "geminiforward|") {
-		c.receiveGeminiForwardEcho(echoMessageStruct, send)
+		c.receiveChatForwardEcho(echoMessageStruct, send)
 		return
-	}
-	split := strings.Split(echoMessageStruct.Echo, "|")
-	if len(split) < 3 || split[0] != "gemini" {
-		return
-	}
-
-	if echoMessageStruct.Data.Message != nil || echoMessageStruct.Status != "ok" {
-		value, ok := essentials.GetCache(split[1])
-		if !ok {
-			log.Println("Gemini get cache error")
-			return
-		}
-		originMessage := value.Value
-		if echoMessageStruct.Status != "ok" {
-			send <- essentials.SendMsg(&originMessage, "Gemini reply args error", nil, false, false, "")
-			return
-		}
-
-		var res []string
-		message := echoMessageStruct.Data.Message
-		res = c.Gemini.RequireEchoAnswer(originMessage.CleanMessage, message, split[2])
-
-		if res == nil {
-			return
-		}
-		if chatai.IsGeminiTextModel(split[2]) {
-			c.sendGeminiTextResponse(&originMessage, res, send, geminiQuotedSource(echoMessageStruct))
-			return
-		}
-
-		if c.panGu {
-			for i, r := range res {
-				if strings.HasPrefix(r, "base64://") {
-					continue
-				}
-				res[i] = pangu.SpacingText(r)
-			}
-		}
-
-		if originMessage.MessageType == "group" && c.groupForward {
-			var data []structs.ForwardNode
-			botID, botName := essentials.Info.Account()
-
-			for _, m := range echoMessageStruct.Data.Message {
-				if m.Type == "image" {
-					if url, ok := m.Data["url"].(string); ok {
-						m.Data["file"] = essentials.ImageToBase64(url)
-					} else {
-						log.Println("Image get url error")
-					}
-				}
-			}
-			data = append(data, *essentials.ConstructForwardNode(strconv.FormatInt(echoMessageStruct.Data.Sender.UserId, 10), echoMessageStruct.Data.Nickname, echoMessageStruct.Data.Message))
-
-			for _, m := range originMessage.CleanMessage {
-				if m.Type == "image" {
-					if url, ok := m.Data["url"].(string); ok {
-						m.Data["file"] = essentials.ImageToBase64(url)
-					} else {
-						log.Println("Image get url error")
-					}
-				}
-			}
-			data = append(data, *essentials.ConstructForwardNode(strconv.FormatInt(originMessage.UserId, 10), originMessage.Sender.Nickname, originMessage.CleanMessage))
-
-			for _, r := range res {
-				if strings.HasPrefix(r, "base64://") {
-					data = append(data, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Image(r)}))
-				} else {
-					data = append(data, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(r)}))
-				}
-			}
-
-			send <- essentials.SendGroupForward(&originMessage, data, "")
-		} else {
-			var msg []cqcode.ArrayMessage
-			for _, r := range res {
-				if strings.HasPrefix(r, "base64://") {
-					msg = append(msg, *cqcode.Image(r))
-				} else {
-					msg = append(msg, *cqcode.Text(r))
-				}
-			}
-			send <- essentials.SendMsg(&originMessage, "", msg, false, false, "")
-		}
 	}
 }

@@ -1,6 +1,7 @@
 package chatai
 
 import (
+	"MacArthurGo/plugins/essentials"
 	"context"
 	"fmt"
 	"log"
@@ -16,18 +17,23 @@ type ChatGPT struct {
 }
 
 func (c *ChatGPT) RequireAnswer(str string) []string {
+	return c.RequireConversation([]TextMessage{{Role: RoleUser, Content: str}})
+}
+
+func (c *ChatGPT) RequireConversation(conversation []TextMessage) []string {
 	var res []string
-	client := openai.NewClient(c.ApiKey)
+	config := openai.DefaultConfig(c.ApiKey)
+	config.HTTPClient = essentials.HTTPClient
+	client := openai.NewClientWithConfig(config)
+	messages := make([]openai.ChatCompletionMessage, 0, len(conversation))
+	for _, message := range conversation {
+		messages = append(messages, openai.ChatCompletionMessage{Role: string(message.Role), Content: message.Content})
+	}
 	resp, err := client.CreateChatCompletion(
 		context.Background(),
 		openai.ChatCompletionRequest{
-			Model: c.Model,
-			Messages: []openai.ChatCompletionMessage{
-				{
-					Role:    openai.ChatMessageRoleUser,
-					Content: str,
-				},
-			},
+			Model:    c.Model,
+			Messages: messages,
 		},
 	)
 

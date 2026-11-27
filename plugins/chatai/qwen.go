@@ -17,18 +17,17 @@ type QWen struct {
 }
 
 func (q *QWen) RequireAnswer(str string) []string {
+	return q.RequireConversation([]TextMessage{{Role: RoleUser, Content: str}})
+}
+
+func (q *QWen) RequireConversation(conversation []TextMessage) []string {
 	var res []string
 	const api = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation"
 
 	payload := map[string]interface{}{
 		"model": q.Model,
-		"input": map[string][]map[string]string{
-			"messages": {
-				{
-					"role":    "user",
-					"content": str,
-				},
-			},
+		"input": map[string]any{
+			"messages": conversation,
 		},
 		"params": map[string]any{
 			"enable_search": true,

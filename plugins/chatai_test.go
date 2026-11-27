@@ -24,7 +24,7 @@ func TestChatAIGeminiForwardKeepsPromptAndAnswer(t *testing.T) {
 			origin := &structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123, UserId: 456, CleanMessage: []cqcode.ArrayMessage{*cqcode.Text("original prompt")}}
 			origin.Sender.Nickname = "nickname"
 			origin.Sender.Card = "群名片"
-			plugin.sendGeminiTextResponse(origin, responses, send)
+			plugin.sendChatResponse(origin, responses, send)
 			var action struct {
 				Action, Echo string
 				Params       structs.GroupForward
@@ -53,7 +53,7 @@ func TestChatAIGeminiPrivateAnswer(t *testing.T) {
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
 	responses := []string{"[gemini-4-argon] [medium] answer:\nanswer"}
-	plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "private", UserId: 42}, responses, send)
+	plugin.sendChatResponse(&structs.MessageStruct{MessageType: "private", UserId: 42}, responses, send)
 	var action struct {
 		Action string
 		Params structs.Message
@@ -81,7 +81,7 @@ func TestChatAIGeminiForwardFailureRepliesWithFullAnswerOnce(t *testing.T) {
 				CleanMessage: []cqcode.ArrayMessage{*cqcode.Text("original prompt")}}
 			answer := "[" + test.model + "] [" + test.effort + "] answer:\n" + strings.Repeat("中文English🙂\n", 1000)
 			send := make(chan []byte, 2)
-			plugin.sendGeminiTextResponse(origin, []string{answer}, send,
+			plugin.sendChatResponse(origin, []string{answer}, send,
 				&structs.MessageStruct{UserId: 789, MessageId: 42, CleanMessage: []cqcode.ArrayMessage{*cqcode.Text("quoted source")}})
 			var forward struct {
 				Echo   string
@@ -129,7 +129,7 @@ func TestChatAIGeminiForwardFailureRepliesWithFullAnswerOnce(t *testing.T) {
 func TestChatAIGeminiForwardSuccessReleasesAnswer(t *testing.T) {
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
-	plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123},
+	plugin.sendChatResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123},
 		[]string{"[gemini-4-argon] [medium] answer:\nanswer"}, send)
 	var forward struct{ Echo string }
 	if err := json.Unmarshal(<-send, &forward); err != nil {
@@ -151,7 +151,7 @@ func TestChatAIGeminiForwardFailuresStayWithTheirRequest(t *testing.T) {
 	send := make(chan []byte, 2)
 	var echoes []string
 	for _, groupID := range []int64{123, 456} {
-		plugin.sendGeminiTextResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: groupID},
+		plugin.sendChatResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: groupID},
 			[]string{"[gemini-4-argon] [medium] answer:\n" + strconv.FormatInt(groupID, 10)}, send)
 		var forward struct{ Echo string }
 		if err := json.Unmarshal(<-send, &forward); err != nil {
@@ -186,7 +186,7 @@ func TestChatAIGeminiForwardKeepsQuotedSource(t *testing.T) {
 	origin.Sender.Nickname = "request nickname"
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
-	plugin.sendGeminiTextResponse(origin, []string{"[gemini-4-argon] [high] answer:\nanswer"}, send, geminiQuotedSource(&sourceEcho))
+	plugin.sendChatResponse(origin, []string{"[gemini-4-argon] [high] answer:\nanswer"}, send, chatQuotedSource(&sourceEcho))
 	var action struct {
 		Echo   string
 		Params structs.GroupForward
@@ -216,7 +216,7 @@ func TestChatAIGeminiForwardSourceImageDoesNotMutateOriginal(t *testing.T) {
 	}))
 	defer server.Close()
 	original := []cqcode.ArrayMessage{{Type: "image", Data: map[string]any{"file": "original.jpg", "url": server.URL}}}
-	prepared := geminiForwardSourceContent(original)
+	prepared := chatForwardSourceContent(original)
 	if len(prepared) != 1 || prepared[0].Data["file"] != "base64://aW1hZ2U=" || original[0].Data["file"] != "original.jpg" {
 		t.Fatalf("prepared = %#v, original = %#v", prepared, original)
 	}
@@ -235,7 +235,7 @@ func TestChatAIGeminiCommandModels(t *testing.T) {
 				CleanMessage: []cqcode.ArrayMessage{*cqcode.Reply("42"), *cqcode.Text("high explain")}}
 			plugin.ReceiveMessage(message, send)
 			var action struct{ Action, Echo string }
-			if err := json.Unmarshal(<-send, &action); err != nil || action.Action != "get_msg" || action.Echo != "gemini|987654321|"+test.model {
+			if err := json.Unmarshal(<-send, &action); err != nil || action.Action != "get_msg" || !strings.HasPrefix(action.Echo, "chataireply|") {
 				t.Fatalf("command action = %#v, err = %v", action, err)
 			}
 		})
