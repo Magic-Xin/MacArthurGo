@@ -196,13 +196,21 @@ func (c *ChatAI) answerMessage(messageStruct *structs.MessageStruct, quoted *cha
 		return
 	}
 	if quoted != nil {
-		c.sendChatResponse(messageStruct, res, send, quoted.source)
+		sources := quoted.sources
+		if !quoted.forwarded {
+			sources = []*structs.MessageStruct{quoted.source}
+		}
+		c.sendChatResponseWithHistory(messageStruct, res, send, quoted.forwarded, sources...)
 	} else {
 		c.sendChatResponse(messageStruct, res, send)
 	}
 }
 
 func (c *ChatAI) sendChatResponse(message *structs.MessageStruct, responses []string, send chan<- []byte, quoted ...*structs.MessageStruct) {
+	c.sendChatResponseWithHistory(message, responses, send, false, quoted...)
+}
+
+func (c *ChatAI) sendChatResponseWithHistory(message *structs.MessageStruct, responses []string, send chan<- []byte, forceForward bool, quoted ...*structs.MessageStruct) {
 	if len(responses) == 0 {
 		return
 	}
@@ -223,13 +231,7 @@ func (c *ChatAI) sendChatResponse(message *structs.MessageStruct, responses []st
 			segments = append(segments, *cqcode.Text(text))
 		}
 	}
-	hasForward := false
-	for _, source := range quoted {
-		if source != nil && chatForwardID(source.CleanMessage) != "" {
-			hasForward = true
-		}
-	}
-	if (message.MessageType == "group" && c.groupForward) || hasForward {
+	if (message.MessageType == "group" && c.groupForward) || forceForward {
 		botID, botName := essentials.Info.Account()
 		if botID == "" {
 			botID = strconv.FormatInt(message.SelfId, 10)
@@ -288,7 +290,10 @@ func chatForwardSourceContent(message []cqcode.ArrayMessage) []cqcode.ArrayMessa
 	for _, segment := range message {
 		// The referenced message is included as its own node, so a reply segment
 		// inside the forwarded prompt is redundant and can reference stale IDs.
-		if segment.Type == "reply" {
+		if segment.Type == "reply" || segment.Type == "forward" || segment.Type == "node" {
+			continue
+		}
+		if _, isForward := chatForwardCard([]cqcode.ArrayMessage{segment}); isForward {
 			continue
 		}
 		if segment.Type == "text" {

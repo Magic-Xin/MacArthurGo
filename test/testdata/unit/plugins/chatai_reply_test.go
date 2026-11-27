@@ -6,6 +6,8 @@ import (
 	"MacArthurGo/structs"
 	"MacArthurGo/structs/cqcode"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -147,17 +149,27 @@ func TestChatAIBotForwardContextAndReplyOrder(t *testing.T) {
 			if unpack.Action != "get_forward_msg" || string(unpack.Params.MessageID) != `"trusted-resource"` {
 				t.Fatalf("unpack = %#v", unpack)
 			}
-			data := json.RawMessage(`{"messages":[{"sender":{"user_id":200,"nickname":"user"},"content":[{"type":"text","data":{"text":"以前的问题"}}]},{"sender":{"user_id":900,"nickname":"bot"},"message":[{"type":"text","data":{"text":"[gemini-4-hydrogen] [medium] answer:\n以前的回答"}},{"type":"forward","data":{"id":"do-not-fetch"}}]}]}`)
+			data := json.RawMessage(`{"messages":[{"sender":{"user_id":200,"nickname":"user"},"content":[{"type":"text","data":{"text":"以前的问题"}}]},{"sender":{"user_id":900,"nickname":"bot"},"message":[{"type":"text","data":{"text":"[gemini-4-hydrogen] [medium] answer:\n以前的回答"}}]}]}`)
 			answer := &structs.EchoMessageStruct{Status: "ok", Echo: unpack.Echo, RawData: data}
 			plugin.ReceiveEcho(answer, send)
 			forward := readChatTestAction(t, send)
 			t.Cleanup(func() { essentials.TakeCache(forward.Echo) })
-			if forward.Action != "send_"+kind+"_forward_msg" || len(forward.Params.Messages) != 3 {
+			if forward.Action != "send_"+kind+"_forward_msg" || len(forward.Params.Messages) != 4 {
 				t.Fatalf("forward = %#v", forward)
 			}
 			nodes := forward.Params.Messages
-			if nodes[0].Data.Content[0].Type != "forward" || nodes[0].Data.Content[0].Data["id"] != "trusted-resource" || nodes[1].Data.Content[0].Data["text"] != "继续解释" || nodes[2].Data.Content[0].Data["text"] != "test: 本次回答" {
+			if nodes[0].Data.Uin != "200" || nodes[0].Data.Name != "user" || nodes[0].Data.Content[0].Data["text"] != "以前的问题" || nodes[1].Data.Uin != "900" || nodes[1].Data.Name != "bot" || nodes[1].Data.Content[0].Data["text"] != "[gemini-4-hydrogen] [medium] answer:\n以前的回答" || nodes[2].Data.Content[0].Data["text"] != "继续解释" || nodes[3].Data.Content[0].Data["text"] != "test: 本次回答" {
 				t.Fatalf("wrong node order = %#v", nodes)
+			}
+			assertFlatChatNodes(t, nodes)
+			// The next request reads all four records directly, without nested IDs.
+			roundTrip := chatForwardPayload(t, nodes)
+			history, err := chatForwardContent(roundTrip, 900, nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history.sources) != 4 || len(history.turns) != 4 {
+				t.Fatalf("lost conversation on the next quote: %#v", history)
 			}
 			plugin.ReceiveEcho(answer, send)
 			if len(send) != 0 {
@@ -197,7 +209,7 @@ func TestChatAIForwardBounds(t *testing.T) {
 		{"malformed", json.RawMessage(`{"messages":`)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := chatForwardContent(test.raw, 900); err == nil {
+			if _, err := chatForwardContent(test.raw, 900, nil, ""); err == nil {
 				t.Fatal("unsafe forward accepted")
 			}
 		})
@@ -247,11 +259,11 @@ func TestChatAIImageForwardFallbackPreservesImages(t *testing.T) {
 
 func TestChatAIForwardRolesUseSenderIDsIncludingInlineNodes(t *testing.T) {
 	raw := json.RawMessage(`{"messages":[{"sender":{"user_id":"200","nickname":"bot"},"content":[{"type":"text","data":{"text":"[gemini-4-hydrogen] [medium] answer:\nuser literal"}}]},{"sender":{"user_id":900},"content":[{"type":"text","data":{"text":"[gemini-4-hydrogen] [medium] answer:\nmodel answer"}},{"type":"node","data":{"uin":"200","name":"bot","content":[{"type":"text","data":{"text":"nested user question"}}]}},{"type":"node","data":{"uin":"900","content":[{"type":"text","data":{"text":"[gemini-4-argon] [high] answer:\nnested model answer"}}]}}]}]}`)
-	turns, err := chatForwardContent(raw, 900)
+	history, err := chatForwardContent(raw, 900, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	messages := chatai.TextMessages(chatai.Conversation(turns, []cqcode.ArrayMessage{*cqcode.Text("current question")}))
+	messages := chatai.TextMessages(chatai.Conversation(history.turns, []cqcode.ArrayMessage{*cqcode.Text("current question")}))
 	want := []chatai.TextMessage{
 		{Role: chatai.RoleUser, Content: "[gemini-4-hydrogen] [medium] answer:\nuser literal"},
 		{Role: chatai.RoleAssistant, Content: "model answer"},
@@ -261,5 +273,159 @@ func TestChatAIForwardRolesUseSenderIDsIncludingInlineNodes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(messages, want) {
 		t.Fatalf("conversation=%#v, want %#v", messages, want)
+	}
+}
+
+func assertFlatChatNodes(t *testing.T, nodes []structs.ForwardNode) {
+	t.Helper()
+	for _, node := range nodes {
+		for _, segment := range node.Data.Content {
+			_, card := chatForwardCard([]cqcode.ArrayMessage{segment})
+			if segment.Type == "forward" || segment.Type == "node" || card {
+				t.Fatalf("outgoing conversation still contains nested records: %#v", nodes)
+			}
+		}
+	}
+}
+
+func chatForwardPayload(t *testing.T, nodes []structs.ForwardNode) json.RawMessage {
+	t.Helper()
+	var messages []chatForwardMessage
+	for _, node := range nodes {
+		messages = append(messages, chatForwardMessage{
+			Sender: chatForwardSender{UserID: json.Number(node.Data.Uin), Nickname: node.Data.Name}, Content: node.Data.Content,
+		})
+	}
+	raw, err := json.Marshal(struct {
+		Messages []chatForwardMessage `json:"messages"`
+	}{messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func chatTestNode(id, name string, content ...cqcode.ArrayMessage) structs.ForwardNode {
+	return *essentials.ConstructForwardNode(id, name, content)
+}
+
+func chatTestForward(id string) cqcode.ArrayMessage {
+	return cqcode.ArrayMessage{Type: "forward", Data: map[string]any{"id": id}}
+}
+
+func TestChatAILegacyNestedForwardIsFlattenedForContextAndReply(t *testing.T) {
+	previous := essentials.HTTPClient
+	var calls atomic.Int32
+	essentials.HTTPClient = &http.Client{Transport: chatTestTransport(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		var payload struct {
+			Input struct{ Messages []chatai.TextMessage }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		want := []chatai.TextMessage{
+			{Role: chatai.RoleUser, Content: "最初的问题"}, {Role: chatai.RoleAssistant, Content: "最初的回答"},
+			{Role: chatai.RoleUser, Content: "上次的问题"}, {Role: chatai.RoleAssistant, Content: "上次的回答"},
+			{Role: chatai.RoleUser, Content: "继续解释"},
+		}
+		if !reflect.DeepEqual(payload.Input.Messages, want) {
+			t.Errorf("legacy context=%#v, want %#v", payload.Input.Messages, want)
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"output":{"text":"新回答"}}`))}, nil
+	})}
+	t.Cleanup(func() { essentials.HTTPClient = previous })
+	plugin := chatTestPlugin()
+	send := make(chan []byte, 3)
+	plugin.ReceiveMessage(chatTestOrigin(), send)
+	lookup := readChatTestAction(t, send)
+	plugin.ReceiveEcho(chatTestMessageEcho(lookup, 900, []cqcode.ArrayMessage{chatTestForward("root")}), send)
+	rootAction := readChatTestAction(t, send)
+	root := chatForwardPayload(t, []structs.ForwardNode{
+		chatTestNode("900", "bot", chatTestForward("older")),
+		chatTestNode("200", "user", *cqcode.Text("上次的问题")),
+		chatTestNode("900", "bot", *cqcode.Text("[gemini-4-hydrogen] [medium] answer:\n上次的回答")),
+	})
+	rootEcho := &structs.EchoMessageStruct{Status: "ok", Echo: rootAction.Echo, RawData: root}
+	plugin.ReceiveEcho(rootEcho, send)
+	olderAction := readChatTestAction(t, send)
+	if olderAction.Action != "get_forward_msg" || string(olderAction.Params.MessageID) != `"older"` || calls.Load() != 0 {
+		t.Fatalf("nested lookup=%#v calls=%d", olderAction, calls.Load())
+	}
+	plugin.ReceiveEcho(rootEcho, send)
+	if len(send) != 0 {
+		t.Fatal("duplicate root echo expanded twice")
+	}
+	older := chatForwardPayload(t, []structs.ForwardNode{
+		chatTestNode("200", "old user", *cqcode.Text("最初的问题"), *cqcode.Image("base64://YWJj")),
+		chatTestNode("900", "old bot", *cqcode.Text("[gemini-4-argon] [high] answer:\n最初的回答")),
+	})
+	plugin.ReceiveEcho(&structs.EchoMessageStruct{Status: "ok", Echo: olderAction.Echo, RawData: older}, send)
+	forward := readChatTestAction(t, send)
+	t.Cleanup(func() { essentials.TakeCache(forward.Echo) })
+	if forward.Action != "send_group_forward_msg" || len(forward.Params.Messages) != 6 || calls.Load() != 1 {
+		t.Fatalf("legacy response=%#v calls=%d", forward, calls.Load())
+	}
+	assertFlatChatNodes(t, forward.Params.Messages)
+	if first := forward.Params.Messages[0]; first.Data.Name != "old user" || len(first.Data.Content) != 2 || first.Data.Content[1].Data["file"] != "base64://YWJj" {
+		t.Fatalf("old sender or image lost: %#v", first)
+	}
+	history, err := chatForwardContent(chatForwardPayload(t, forward.Params.Messages), 900, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.turns) != 6 || len(history.sources) != 6 {
+		t.Fatal("flattened response cannot be read as a complete conversation")
+	}
+}
+
+func TestChatAIForwardExpansionRejectsForeignReferencesAndCycles(t *testing.T) {
+	for _, kind := range []string{"native", "JSON"} {
+		item := chatTestForward("external")
+		if kind == "JSON" {
+			item = cqcode.ArrayMessage{Type: "json", Data: map[string]any{"data": `{"app":"com.tencent.multimsg","meta":{"detail":{"resid":"external"}}}`}}
+		}
+		raw := chatForwardPayload(t, []structs.ForwardNode{chatTestNode("200", "bot", item)})
+		if _, err := chatForwardContent(raw, 900, nil, "root"); !errors.Is(err, errChatForeignForward) {
+			t.Fatalf("foreign %s reference accepted: %v", kind, err)
+		}
+	}
+	root := chatForwardPayload(t, []structs.ForwardNode{chatTestNode("900", "bot", chatTestForward("child"))})
+	child := chatForwardPayload(t, []structs.ForwardNode{chatTestNode("900", "bot", chatTestForward("root"))})
+	if _, err := chatForwardContent(root, 900, map[string]json.RawMessage{"root": root, "child": child}, "root"); err == nil || !strings.Contains(err.Error(), "循环") {
+		t.Fatalf("cycle accepted: %v", err)
+	}
+}
+
+func TestChatAIForwardExpansionLimitsTotalBytesAndFetches(t *testing.T) {
+	root := chatForwardPayload(t, []structs.ForwardNode{chatTestNode("900", "bot", chatTestForward("child"))})
+	child := chatForwardPayload(t, []structs.ForwardNode{chatTestNode("200", "user", *cqcode.Text(strings.Repeat("x", maxChatForwardBytes-len(root))))})
+	if _, err := chatForwardContent(root, 900, map[string]json.RawMessage{"root": root, "child": child}, "root"); err == nil || !strings.Contains(err.Error(), "总量") {
+		t.Fatalf("aggregate byte budget was not enforced: %v", err)
+	}
+	plugin := chatTestPlugin()
+	send := make(chan []byte, 2)
+	plugin.ReceiveMessage(chatTestOrigin(), send)
+	lookup := readChatTestAction(t, send)
+	plugin.ReceiveEcho(chatTestMessageEcho(lookup, 900, []cqcode.ArrayMessage{chatTestForward("root")}), send)
+	action := readChatTestAction(t, send)
+	var refs []cqcode.ArrayMessage
+	for i := 1; i <= 8; i++ {
+		refs = append(refs, chatTestForward(fmt.Sprintf("child-%d", i)))
+	}
+	root = chatForwardPayload(t, []structs.ForwardNode{chatTestNode("900", "bot", refs...)})
+	for i := 0; i < maxChatForwardFetches; i++ {
+		raw := root
+		if i > 0 {
+			raw = chatForwardPayload(t, []structs.ForwardNode{chatTestNode("200", "user", *cqcode.Text("child content"))})
+		}
+		plugin.ReceiveEcho(&structs.EchoMessageStruct{Status: "ok", Echo: action.Echo, RawData: raw}, send)
+		action = readChatTestAction(t, send)
+		if i < maxChatForwardFetches-1 && action.Action != "get_forward_msg" {
+			t.Fatalf("early expansion failure: %#v", action)
+		}
+	}
+	if action.Action != "send_msg" || !strings.Contains(fmt.Sprint(action.Params.Message), "8 次限制") || len(plugin.replies) != 0 {
+		t.Fatalf("fetch budget was not enforced: %#v", action)
 	}
 }
