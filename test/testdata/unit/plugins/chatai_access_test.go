@@ -5,9 +5,11 @@ import (
 	"MacArthurGo/client"
 	"MacArthurGo/structs"
 	"MacArthurGo/structs/cqcode"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,9 +77,14 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 		t.Fatalf("whitelisted user could not bypass a disabled group: %#v", got)
 	}
 	request(201, 0, question...)
+	limited := readChatTestAction(t, send)
+	if limited.Action != "send_msg" || len(limited.Params.Message) != 2 || limited.Params.Message[0].Type != "reply" || limited.Params.Message[0].Data["id"] != "1" ||
+		!strings.HasPrefix(fmt.Sprint(limited.Params.Message[1].Data["text"]), "已超出个人 RPM") {
+		t.Fatalf("switching to private chat did not report the personal limit: %#v", limited)
+	}
 	request(201, 100, *cqcode.Text("/chatai on"))
 	if len(send) != 0 {
-		t.Fatal("switching to private chat bypassed the user bucket or whitelist membership granted admin access")
+		t.Fatal("whitelist membership granted admin access")
 	}
 	request(cfg.Admin, 100, *cqcode.Text("/chatai del "), *cqcode.At("201"))
 	readChatTestAction(t, send)
@@ -118,28 +125,70 @@ func TestChatAIRateLimitsChargeBothBucketsOnlyOnAcceptance(t *testing.T) {
 	for _, step := range []struct {
 		seconds     int
 		user, group int64
-		want        bool
+		userWait    int
+		groupWait   int
 	}{
-		{0, 10, 10, true},
-		{0, 10, 20, false}, // The user bucket spans groups.
-		{0, 11, 10, true},
-		{0, 12, 10, true},
-		{0, 13, 10, false},
-		{0, 13, 20, true}, // The denied group did not charge this user.
-		{0, 14, 20, true},
-		{0, 15, 20, true}, // The denied user did not charge this group.
-		{19, 16, 10, false},
-		{20, 16, 10, true},
-		{59, 10, 0, false},
-		{60, 10, 0, true},
+		{0, 10, 10, 0, 0},
+		{0, 10, 20, 60, 0}, // The user bucket spans groups.
+		{0, 11, 10, 0, 0},
+		{0, 12, 10, 0, 0},
+		{0, 10, 10, 60, 20}, // Both buckets are depleted.
+		{0, 13, 10, 0, 20},
+		{0, 13, 20, 0, 0}, // The denied group did not charge this user.
+		{0, 14, 20, 0, 0},
+		{0, 15, 20, 0, 0}, // The denied user did not charge this group.
+		{19, 16, 10, 0, 1},
+		{20, 16, 10, 0, 0},
+		{59, 10, 0, 1, 0},
+		{60, 10, 0, 0, 0},
 	} {
 		kind := "group"
 		if step.group == 0 {
 			kind = "private"
 		}
 		message := &structs.MessageStruct{MessageType: kind, UserId: step.user, GroupId: step.group}
-		if got := limits.allow(message, start.Add(time.Duration(step.seconds)*time.Second)); got != step.want {
-			t.Fatalf("at %ds, user %d, group %d: allowed %t, want %t", step.seconds, step.user, step.group, got, step.want)
+		userWait, groupWait := limits.take(message, start.Add(time.Duration(step.seconds)*time.Second))
+		if userWait != time.Duration(step.userWait)*time.Second || groupWait != time.Duration(step.groupWait)*time.Second {
+			t.Fatalf("at %ds, user %d, group %d: waits %s and %s, want %ds and %ds", step.seconds, step.user, step.group, userWait, groupWait, step.userWait, step.groupWait)
 		}
+	}
+}
+
+func TestChatAIGroupRateLimitRepliesToCommand(t *testing.T) {
+	cfg := useChatTestConfig(t)
+	cfg.Plugins.ChatAI.GroupWhitelist = []int64{100}
+	for _, test := range []struct {
+		scope    string
+		userWait time.Duration
+	}{
+		{"群聊", 0},
+		{"个人和群聊", 40 * time.Second},
+	} {
+		t.Run(test.scope, func(t *testing.T) {
+			start := time.Now()
+			groupWait := 15 * time.Second
+			plugin := &ChatAI{FullArgs: []string{"/q"}, limits: chatRateLimits{
+				refillAt: map[chatRateKey]time.Time{
+					{id: 200}:              start.Add(test.userWait),
+					{id: 100, group: true}: start.Add(40*time.Second + groupWait),
+				},
+			}}
+			send := make(chan []byte, 2)
+			plugin.ReceiveMessage(chatTestOrigin(), send)
+			elapsed := time.Since(start)
+			action := readChatTestAction(t, send)
+			if action.Action != "send_msg" || len(action.Params.Message) != 2 || action.Params.Message[0].Type != "reply" ||
+				action.Params.Message[0].Data["id"] != "300" || action.Params.Message[1].Type != "text" || len(send) != 0 {
+				t.Fatalf("expected one direct reply to the rate limited command: %#v", action)
+			}
+			var seconds int
+			text, _ := action.Params.Message[1].Data["text"].(string)
+			_, err := fmt.Sscanf(text, "已超出"+test.scope+" RPM，还需等待 %d 秒。", &seconds)
+			want := max(test.userWait, groupWait)
+			wait := time.Duration(seconds) * time.Second
+			if err != nil || wait > want || wait < want-elapsed {
+				t.Fatalf("incorrect wait notice %q for %s remaining (elapsed %s)", text, want, elapsed)
+			}
+		})
 	}
 }

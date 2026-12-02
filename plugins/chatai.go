@@ -125,7 +125,23 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 	if len(messageStruct.CleanMessage) < 1 {
 		return
 	}
-	if !chatAccessAllowed(messageStruct) || !c.limits.allow(messageStruct, time.Now()) {
+	if !chatAccessAllowed(messageStruct) {
+		return
+	}
+	userWait, groupWait := c.limits.take(messageStruct, time.Now())
+	if userWait > 0 || groupWait > 0 {
+		var scope string
+		switch {
+		case userWait > 0 && groupWait > 0:
+			scope = "个人和群聊"
+		case userWait > 0:
+			scope = "个人"
+		default:
+			scope = "群聊"
+		}
+		seconds := (max(userWait, groupWait) + time.Second - 1) / time.Second
+		text := fmt.Sprintf("已超出%s RPM，还需等待 %d 秒。", scope, seconds)
+		send <- essentials.SendMsg(messageStruct, text, nil, false, true, "")
 		return
 	}
 	if !essentials.CheckArgumentArray(messageStruct.Command, []string{"/aihelp", "/ai帮助"}) && c.beginChatReply(messageStruct, send) {

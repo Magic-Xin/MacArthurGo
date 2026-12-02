@@ -116,7 +116,9 @@ type chatRateLimits struct {
 	lastPruned time.Time
 }
 
-func (limits *chatRateLimits) allow(message *structs.MessageStruct, now time.Time) bool {
+// take consumes a request only if both applicable buckets have a token.
+// When blocked, it returns the time until each depleted bucket can be used.
+func (limits *chatRateLimits) take(message *structs.MessageStruct, now time.Time) (userWait, groupWait time.Duration) {
 	limits.mu.Lock()
 	defer limits.mu.Unlock()
 	if limits.refillAt == nil {
@@ -132,24 +134,26 @@ func (limits *chatRateLimits) allow(message *structs.MessageStruct, now time.Tim
 	}
 
 	// refillAt is when a bucket would be full again with no more requests.
-	// Charge both buckets only when both have enough room for the next request.
 	deadline := now.Add(time.Minute)
 	user := chatRateKey{id: message.UserId}
-	if limits.refillAt[user].After(now) {
-		return false
-	}
-	if message.MessageType == "group" {
-		group := chatRateKey{id: message.GroupId, group: true}
+	userWait = max(0, limits.refillAt[user].Sub(now))
+	group := chatRateKey{id: message.GroupId, group: true}
+	isGroup := message.MessageType == "group"
+	var groupRefill time.Time
+	if isGroup {
 		refillAt := limits.refillAt[group]
 		if refillAt.Before(now) {
 			refillAt = now
 		}
-		groupRefill := refillAt.Add(time.Minute / 3)
-		if groupRefill.After(deadline) {
-			return false
-		}
+		groupRefill = refillAt.Add(time.Minute / 3)
+		groupWait = max(0, groupRefill.Sub(deadline))
+	}
+	if userWait > 0 || groupWait > 0 {
+		return userWait, groupWait
+	}
+	if isGroup {
 		limits.refillAt[group] = groupRefill
 	}
 	limits.refillAt[user] = deadline
-	return true
+	return 0, 0
 }
