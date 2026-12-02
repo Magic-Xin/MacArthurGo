@@ -52,7 +52,7 @@ func TestChatAIGeminiForwardKeepsPromptAndAnswer(t *testing.T) {
 func TestChatAIGeminiPrivateAnswer(t *testing.T) {
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
-	responses := []string{"[gemini-4-argon] [medium] answer:\nanswer"}
+	responses := []string{"[gemini-4-neon] [medium] answer:\nanswer"}
 	plugin.sendChatResponse(&structs.MessageStruct{MessageType: "private", UserId: 42}, responses, send)
 	var action struct {
 		Action string
@@ -130,7 +130,7 @@ func TestChatAIGeminiForwardSuccessReleasesAnswer(t *testing.T) {
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
 	plugin.sendChatResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: 123},
-		[]string{"[gemini-4-argon] [medium] answer:\nanswer"}, send)
+		[]string{"[gemini-4-neon] [medium] answer:\nanswer"}, send)
 	var forward struct{ Echo string }
 	if err := json.Unmarshal(<-send, &forward); err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestChatAIGeminiForwardFailuresStayWithTheirRequest(t *testing.T) {
 	var echoes []string
 	for _, groupID := range []int64{123, 456} {
 		plugin.sendChatResponse(&structs.MessageStruct{MessageType: "group", MessageId: 88, GroupId: groupID},
-			[]string{"[gemini-4-argon] [medium] answer:\n" + strconv.FormatInt(groupID, 10)}, send)
+			[]string{"[gemini-4-neon] [medium] answer:\n" + strconv.FormatInt(groupID, 10)}, send)
 		var forward struct{ Echo string }
 		if err := json.Unmarshal(<-send, &forward); err != nil {
 			t.Fatal(err)
@@ -170,7 +170,7 @@ func TestChatAIGeminiForwardFailuresStayWithTheirRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantGroup := []int64{123, 456}[i]
-		if reply.Params.GroupId != wantGroup || reply.Params.Message[1].Data["text"] != "[gemini-4-argon] [medium] answer:\n"+strconv.FormatInt(wantGroup, 10) {
+		if reply.Params.GroupId != wantGroup || reply.Params.Message[1].Data["text"] != "[gemini-4-neon] [medium] answer:\n"+strconv.FormatInt(wantGroup, 10) {
 			t.Fatalf("fallback was matched to the wrong request: %#v", reply)
 		}
 	}
@@ -186,7 +186,7 @@ func TestChatAIGeminiForwardKeepsQuotedSource(t *testing.T) {
 	origin.Sender.Nickname = "request nickname"
 	plugin := &ChatAI{groupForward: true}
 	send := make(chan []byte, 1)
-	plugin.sendChatResponse(origin, []string{"[gemini-4-argon] [high] answer:\nanswer"}, send, chatQuotedSource(&sourceEcho))
+	plugin.sendChatResponse(origin, []string{"[gemini-4-neon] [high] answer:\nanswer"}, send, chatQuotedSource(&sourceEcho))
 	var action struct {
 		Echo   string
 		Params structs.GroupForward

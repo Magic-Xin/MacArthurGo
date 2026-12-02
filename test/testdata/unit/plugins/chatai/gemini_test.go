@@ -157,7 +157,7 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 func TestGeminiAnswerWithoutThinkingSummary(t *testing.T) {
 	resp := &genai.GenerateContentResponse{Candidates: []*genai.Candidate{nil, {Content: &genai.Content{Parts: []*genai.Part{nil, {Text: "answer"}}}}}}
 	got := formatGeminiResponse(resp, GeminiProModel, genai.ThinkingLevelHigh)
-	want := []string{"[gemini-4-argon] [high] answer:\nanswer"}
+	want := []string{"[gemini-4-neon] [high] answer:\nanswer"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("response = %#v, want %#v", got, want)
 	}

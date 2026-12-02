@@ -22,7 +22,7 @@ import (
 
 const (
 	GeminiFlashModel = "gemini-4-hydrogen"
-	GeminiProModel   = "gemini-4-argon"
+	GeminiProModel   = "gemini-4-neon"
 	GeminiImageModel = "gemini-3-pro-image-preview"
 )
 
