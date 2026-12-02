@@ -45,7 +45,10 @@ func readChatTestAction(t *testing.T, send <-chan []byte) chatTestAction {
 	}
 }
 
-func chatTestPlugin() *ChatAI {
+func chatTestPlugin(t *testing.T) *ChatAI {
+	t.Helper()
+	cfg := useChatTestConfig(t)
+	cfg.Plugins.ChatAI.UserWhitelist = []int64{200, 201}
 	return &ChatAI{
 		ChatGPT: &chatai.ChatGPT{}, QWen: &chatai.QWen{Enabled: true, Args: []string{"/q"}, Model: "test"},
 		Gemini: &chatai.Gemini{}, Github: &chatai.Github{}, FullArgs: []string{"/q"},
@@ -88,7 +91,7 @@ func TestChatAIRejectsExternalForwardBeforeUnpacking(t *testing.T) {
 		{"invalid ID", []cqcode.ArrayMessage{{Type: "forward", Data: map[string]any{}}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			plugin := chatTestPlugin()
+			plugin := chatTestPlugin(t)
 			send := make(chan []byte, 3)
 			plugin.ReceiveMessage(chatTestOrigin(), send)
 			lookup := readChatTestAction(t, send)
@@ -134,7 +137,7 @@ func TestChatAIBotForwardContextAndReplyOrder(t *testing.T) {
 	t.Cleanup(func() { essentials.HTTPClient = previous })
 	for _, kind := range []string{"group", "private"} {
 		t.Run(kind, func(t *testing.T) {
-			plugin := chatTestPlugin()
+			plugin := chatTestPlugin(t)
 			origin := chatTestOrigin()
 			origin.MessageType = kind
 			send := make(chan []byte, 3)
@@ -217,10 +220,12 @@ func TestChatAIForwardBounds(t *testing.T) {
 }
 
 func TestChatAIReplyLookupIsolationAndExpiry(t *testing.T) {
-	plugin := chatTestPlugin()
+	plugin := chatTestPlugin(t)
 	send := make(chan []byte, 4)
-	for range 2 {
-		plugin.ReceiveMessage(chatTestOrigin(), send)
+	for _, id := range []int64{200, 201} {
+		origin := chatTestOrigin()
+		origin.UserId = id
+		plugin.ReceiveMessage(origin, send)
 	}
 	first, second := readChatTestAction(t, send), readChatTestAction(t, send)
 	if first.Echo == second.Echo {
@@ -335,7 +340,7 @@ func TestChatAILegacyNestedForwardIsFlattenedForContextAndReply(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"output":{"text":"新回答"}}`))}, nil
 	})}
 	t.Cleanup(func() { essentials.HTTPClient = previous })
-	plugin := chatTestPlugin()
+	plugin := chatTestPlugin(t)
 	send := make(chan []byte, 3)
 	plugin.ReceiveMessage(chatTestOrigin(), send)
 	lookup := readChatTestAction(t, send)
@@ -403,7 +408,7 @@ func TestChatAIForwardExpansionLimitsTotalBytesAndFetches(t *testing.T) {
 	if _, err := chatForwardContent(root, 900, map[string]json.RawMessage{"root": root, "child": child}, "root"); err == nil || !strings.Contains(err.Error(), "总量") {
 		t.Fatalf("aggregate byte budget was not enforced: %v", err)
 	}
-	plugin := chatTestPlugin()
+	plugin := chatTestPlugin(t)
 	send := make(chan []byte, 2)
 	plugin.ReceiveMessage(chatTestOrigin(), send)
 	lookup := readChatTestAction(t, send)

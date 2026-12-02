@@ -124,6 +124,8 @@
     },
     "chatAI": {
       "enable": false,
+      "groupWhitelist": [],
+      "userWhitelist": [],
       "chatGPT": {
         "enable": true,
         "args": ["/chatgpt", "/c"],

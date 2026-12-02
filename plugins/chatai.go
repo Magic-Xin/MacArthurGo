@@ -26,6 +26,7 @@ type ChatAI struct {
 	FullArgs     []string
 	groupForward bool
 	panGu        bool
+	limits       chatRateLimits
 	replyMu      sync.Mutex
 	replies      map[string]chatReply
 }
@@ -101,7 +102,7 @@ func registerChatAI() error {
 	plugin := &essentials.Plugin{
 		Name:    "chatAI",
 		Enabled: base.Config.Plugins.ChatAI.Enable,
-		Args:    args,
+		Args:    append(args, "/chatai"),
 		Handler: &chatAI,
 	}
 
@@ -113,11 +114,18 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 	if messageStruct == nil {
 		return
 	}
+	if messageStruct.Command == "/chatai" {
+		manageChatAccess(messageStruct, send)
+		return
+	}
 	if !essentials.CheckArgumentArray(messageStruct.Command, c.FullArgs) {
 		return
 	}
 
 	if len(messageStruct.CleanMessage) < 1 {
+		return
+	}
+	if !chatAccessAllowed(messageStruct) || !c.limits.allow(messageStruct, time.Now()) {
 		return
 	}
 	if !essentials.CheckArgumentArray(messageStruct.Command, []string{"/aihelp", "/ai帮助"}) && c.beginChatReply(messageStruct, send) {

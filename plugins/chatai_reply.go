@@ -90,6 +90,9 @@ func (c *ChatAI) receiveChatReply(echo *structs.EchoMessageStruct, send chan<- [
 	if !ok || time.Now().After(pending.expires) {
 		return
 	}
+	if !chatAccessAllowed(&pending.origin) {
+		return
+	}
 	fail := func(text string) {
 		send <- essentials.SendMsg(&pending.origin, text, nil, false, true, "")
 	}

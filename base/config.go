@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -132,8 +133,10 @@ type Configuration struct {
 			DataDir string `json:"dataDir"`
 		} `json:"groupSummary"`
 		ChatAI struct {
-			Enable  bool `json:"enable"`
-			ChatGPT struct {
+			Enable         bool    `json:"enable"`
+			GroupWhitelist []int64 `json:"groupWhitelist"`
+			UserWhitelist  []int64 `json:"userWhitelist"`
+			ChatGPT        struct {
 				Enable bool     `json:"enable"`
 				Args   []string `json:"args"`
 				Model  string   `json:"model"`
@@ -194,6 +197,12 @@ func LoadConfig(configPath string) error {
 	}
 	if err := loaded.Validate(); err != nil {
 		return fmt.Errorf("validate config %q: %w", configPath, err)
+	}
+	if loaded.Plugins.ChatAI.GroupWhitelist == nil {
+		loaded.Plugins.ChatAI.GroupWhitelist = []int64{}
+	}
+	if loaded.Plugins.ChatAI.UserWhitelist == nil {
+		loaded.Plugins.ChatAI.UserWhitelist = []int64{}
 	}
 
 	loaded.ConfigPath = configPath
@@ -269,9 +278,37 @@ func (c *Configuration) Validate() error {
 // UpdateConfig persists the current configuration after serialization has
 // succeeded, avoiding truncating a valid file when marshaling fails.
 func (c *Configuration) UpdateConfig() error {
-	c.Mutex.RLock()
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	return c.writeConfigLocked()
+}
+
+// SetChatAIWhitelist persists the new membership before making it visible to readers.
+func (c *Configuration) SetChatAIWhitelist(group bool, id int64, enabled bool) error {
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	list := &c.Plugins.ChatAI.UserWhitelist
+	if group {
+		list = &c.Plugins.ChatAI.GroupWhitelist
+	}
+	previous := *list
+	if slices.Contains(previous, id) == enabled {
+		return nil
+	}
+	if enabled {
+		*list = append(slices.Clone(previous), id)
+	} else {
+		*list = slices.DeleteFunc(slices.Clone(previous), func(value int64) bool { return value == id })
+	}
+	if err := c.writeConfigLocked(); err != nil {
+		*list = previous
+		return err
+	}
+	return nil
+}
+
+func (c *Configuration) writeConfigLocked() error {
 	conf, err := json.Marshal(c)
-	c.Mutex.RUnlock()
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}

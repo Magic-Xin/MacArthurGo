@@ -223,15 +223,13 @@ func TestChatAIGeminiForwardSourceImageDoesNotMutateOriginal(t *testing.T) {
 }
 
 func TestChatAIGeminiCommandModels(t *testing.T) {
-	plugin := &ChatAI{
-		ChatGPT: &chatai.ChatGPT{}, QWen: &chatai.QWen{}, Github: &chatai.Github{},
-		Gemini:   &chatai.Gemini{Enabled: true, ArgsMap: map[string]string{"pro": "/gp", "flash": "/gf"}},
-		FullArgs: []string{"/gp", "/gf"},
-	}
 	for _, test := range []struct{ command, model string }{{"/gp", chatai.GeminiProModel}, {"/gf", chatai.GeminiFlashModel}} {
 		t.Run(test.command, func(t *testing.T) {
+			plugin := chatTestPlugin(t)
+			plugin.Gemini = &chatai.Gemini{Enabled: true, ArgsMap: map[string]string{"pro": "/gp", "flash": "/gf"}}
+			plugin.FullArgs = []string{"/gp", "/gf"}
 			send := make(chan []byte, 1)
-			message := &structs.MessageStruct{MessageType: "group", MessageId: 987654321, Command: test.command,
+			message := &structs.MessageStruct{MessageType: "group", GroupId: 100, UserId: 200, MessageId: 987654321, Command: test.command,
 				CleanMessage: []cqcode.ArrayMessage{*cqcode.Reply("42"), *cqcode.Text("high explain")}}
 			plugin.ReceiveMessage(message, send)
 			var action struct{ Action, Echo string }
