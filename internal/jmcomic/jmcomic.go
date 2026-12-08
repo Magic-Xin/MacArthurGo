@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,16 @@ const (
 	defaultImageWorkers   = 8
 	defaultChapterWorkers = 2
 	maxInfoChapters       = 20
+	jmAppVersion          = "2.1.14"
 )
+
+// Keep working API nodes available when discovery returns an incomplete node.
+var fallbackAPIDomains = []string{
+	"www.cdnbtd.cc",
+	"www.cdnutc.cc",
+	"www.cdngwc.net",
+	"www.cdngwc.club",
+}
 
 type RequestKind int
 
@@ -457,25 +467,7 @@ func (s *Service) downloadPhotos(ctx context.Context, photoIDs []string, imageRo
 					results <- result{index: item.index, err: err}
 					continue
 				}
-				downloader := jmapi.NewDownloader(s.downloadOption(imageRoot, domains))
-				downloader.RegisterPlugin(photoSourceNormalizer{})
-				photo, err := downloader.DownloadPhoto(item.photoID)
-				if err == nil {
-					err = downloader.RaiseIfHasFailures()
-				}
-				var paths []string
-				if err == nil && photo != nil {
-					paths = append(paths, downloader.SuccessImages[photo.ID]...)
-					if len(paths) == 0 {
-						paths = append(paths, downloader.SuccessImages[item.photoID]...)
-					}
-					sort.Slice(paths, func(i, j int) bool {
-						return filepath.Base(paths[i]) < filepath.Base(paths[j])
-					})
-					if len(paths) == 0 {
-						err = errors.New("chapter contains no downloaded images")
-					}
-				}
+				paths, err := s.downloadPhoto(ctx, item.photoID, imageRoot, domains)
 				if err != nil {
 					err = fmt.Errorf("download chapter %s: %w", item.photoID, err)
 				}
@@ -506,6 +498,58 @@ func (s *Service) downloadPhotos(ctx context.Context, photoIDs []string, imageRo
 	return imagePaths, nil
 }
 
+func (s *Service) downloadPhoto(ctx context.Context, photoID, imageRoot string, domains []string) ([]string, error) {
+	var failures []error
+	for _, domain := range chapterDomains(domains) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		option := s.downloadOption(imageRoot, []string{domain})
+		option.ClientConfig.Domains = []string{domain}
+		downloader := jmapi.NewDownloader(option)
+		downloader.RegisterPlugin(photoSourceNormalizer{})
+		photo, err := downloader.DownloadPhoto(photoID)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", domain, err))
+			continue
+		}
+		// Some API nodes report success with an empty image list. jmapi treats
+		// that as a completed download, so explicitly try the next node.
+		if photo == nil || len(photo.PageArr) == 0 {
+			failures = append(failures, fmt.Errorf("%s: incomplete chapter metadata (empty image list)", domain))
+			continue
+		}
+		if err := downloader.RaiseIfHasFailures(); err != nil {
+			if len(downloader.FailedImages) > 0 {
+				return nil, fmt.Errorf("%w: %w", err, downloader.FailedImages[0].Err)
+			}
+			return nil, err
+		}
+		paths := append([]string(nil), downloader.SuccessImages[photo.ID]...)
+		if len(paths) != len(photo.PageArr) {
+			return nil, fmt.Errorf("incomplete chapter download: expected %d images, downloaded %d", len(photo.PageArr), len(paths))
+		}
+		sort.Slice(paths, func(i, j int) bool {
+			return filepath.Base(paths[i]) < filepath.Base(paths[j])
+		})
+		return paths, nil
+	}
+	return nil, fmt.Errorf("no API node returned a complete chapter: %w", errors.Join(failures...))
+}
+
+func chapterDomains(domains []string) []string {
+	result := make([]string, 0, len(domains)+len(fallbackAPIDomains))
+	for _, candidates := range [][]string{domains, fallbackAPIDomains} {
+		for _, domain := range candidates {
+			domain = strings.TrimSpace(domain)
+			if domain != "" && !slices.Contains(result, domain) {
+				result = append(result, domain)
+			}
+		}
+	}
+	return result
+}
+
 func (s *Service) newClient(updateHost bool) *jmapi.Client {
 	config := s.clientConfig(nil)
 	config.AutoUpdateHost = updateHost
@@ -528,7 +572,8 @@ func (s *Service) downloadOption(imageRoot string, domains []string) jmapi.Optio
 func (s *Service) clientConfig(domains []string) jmapi.Config {
 	return jmapi.Config{
 		ClientType:        jmapi.ClientTypeAPI,
-		Domains:           append([]string(nil), domains...),
+		Domains:           chapterDomains(domains),
+		AppVersion:        jmAppVersion,
 		Timeout:           s.options.Timeout,
 		RetryTimes:        s.options.RetryTimes,
 		UseFixedTimestamp: true,
