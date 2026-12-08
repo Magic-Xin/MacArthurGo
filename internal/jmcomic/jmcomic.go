@@ -29,6 +29,7 @@ const (
 	defaultRetryTimes     = 1
 	defaultImageWorkers   = 8
 	defaultChapterWorkers = 2
+	defaultScrambleID     = 220980
 	maxInfoChapters       = 20
 	jmAppVersion          = "2.1.14"
 )
@@ -89,6 +90,14 @@ func (photoSourceNormalizer) BeforePhoto(_ jmapi.PluginContext, photo *jmapi.Pho
 	if photo == nil {
 		return nil
 	}
+	// The scramble endpoint returns HTML, which jmapi's JSON-only parser can
+	// reject. Match the upstream fallback instead of letting an empty ID become
+	// zero and unnecessarily rearrange older, unscrambled pages.
+	scrambleID, err := strconv.Atoi(strings.TrimSpace(photo.ScrambleID))
+	if err != nil || scrambleID <= 0 {
+		scrambleID = defaultScrambleID
+	}
+	photo.ScrambleID = strconv.Itoa(scrambleID)
 	for _, value := range []*string{
 		&photo.DataOriginalDomain,
 		&photo.DataOriginal0,
