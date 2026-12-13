@@ -165,6 +165,7 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 	ctx, cancel := context.WithTimeout(send.Ctx, 3*time.Minute)
 	defer cancel()
 	var res []string
+	var geminiErr error
 	if essentials.CheckArgumentArray(messageStruct.Command, c.ChatGPT.Args) && c.ChatGPT.Enabled {
 		res = c.ChatGPT.RequireConversation(ctx, conversation)
 	} else if essentials.CheckArgumentArray(messageStruct.Command, c.QWen.Args) && c.QWen.Enabled {
@@ -181,7 +182,7 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		default:
 			return
 		}
-		res = c.Gemini.RequireConversation(ctx, message, history, model)
+		res, geminiErr = c.Gemini.RequireConversation(ctx, message, history, model)
 	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Github.ArgsMap); ok && c.Github.Enabled {
 		switch key {
 		case "4o":
@@ -227,6 +228,10 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		send.Reply(messageStruct, bot.Text("AI 请求超时，请稍后重试"))
+		return
+	}
+	if errors.Is(geminiErr, chatai.ErrGeminiImage) {
+		send.Reply(messageStruct, bot.Text("图片读取失败，请重新发送图片后再试。"))
 		return
 	}
 	if res == nil {
@@ -283,7 +288,7 @@ func (c *ChatAI) sendChatResponseWithHistory(message *bot.Message, responses []s
 			if name == "" {
 				name = uin
 			}
-			nodes = append(nodes, bot.Node{UserID: source.UserID, Name: name, Segments: content})
+			nodes = append(nodes, bot.Node{SourceSeq: source.Seq, UserID: source.UserID, Name: name, Segments: content})
 		}
 		for _, segment := range segments {
 			nodes = append(nodes, bot.Node{UserID: botID, Name: botName, Segments: []bot.Segment{segment}})

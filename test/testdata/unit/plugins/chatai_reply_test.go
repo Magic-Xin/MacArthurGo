@@ -105,19 +105,19 @@ func TestChatAIBotForwardContextAndReplyOrder(t *testing.T) {
 			if len(nodes) != 4 || nodes[0].Name != "user" || nodes[1].Name != "bot" || nodes[2].Segments[0].Text != "继续解释" || nodes[3].Segments[0].Text != "test: 本次回答" {
 				t.Fatal(nodes)
 			}
-			history, err := plugin.restoreConversation(origin, 43)
+			history, err := plugin.restoreConversation(origin, 43, api.session(t))
 			if err != nil || history == nil || len(history.turns) != 4 {
 				t.Fatalf("saved history: %#v, %v", history, err)
 			}
 			other := *origin
 			other.UserID++
 			other.GroupID++
-			if data, err := plugin.restoreConversation(&other, 43); err != nil || data != nil {
+			if data, err := plugin.restoreConversation(&other, 43, api.session(t)); err != nil || data != nil {
 				t.Fatal("conversation leaked across peers")
 			}
 			other = *origin
 			other.SelfID++
-			if q, err := plugin.restoreConversation(&other, 43); err != nil || q != nil {
+			if q, err := plugin.restoreConversation(&other, 43, api.session(t)); err != nil || q != nil {
 				t.Fatal("conversation leaked across accounts")
 			}
 		})
@@ -127,7 +127,7 @@ func TestChatAIBotForwardContextAndReplyOrder(t *testing.T) {
 	}
 }
 
-func TestHistorySnapshotOnlyStoresText(t *testing.T) {
+func TestHistorySnapshotSkipsUnreferencedMedia(t *testing.T) {
 	node := bot.Node{UserID: 42, Name: "author", Segments: []bot.Segment{
 		bot.Text("prompt"), bot.Image("base64://private"), bot.Image("https://example.com/token"), bot.Mention(999),
 	}}

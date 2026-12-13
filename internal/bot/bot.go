@@ -83,9 +83,10 @@ type Segment struct {
 	Nodes      []Node `json:"nodes,omitempty"`
 }
 type Node struct {
-	UserID   int64
-	Name     string
-	Segments []Segment
+	SourceSeq int64 `json:"-"` // Original message for local history, never sent to Milky.
+	UserID    int64
+	Name      string
+	Segments  []Segment
 }
 
 func Text(s string) Segment    { return Segment{Type: TextKind, Text: s} }

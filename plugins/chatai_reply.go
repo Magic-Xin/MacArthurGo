@@ -4,6 +4,7 @@ import (
 	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/chatai"
 	"encoding/json"
+	"errors"
 )
 
 const maxChatForwardBytes = 512 << 10
@@ -37,7 +38,14 @@ func (c *ChatAI) beginChatReply(origin *bot.Message, send bot.Session) bool {
 			send.Reply(origin, bot.Text("只支持获取 bot 发出的合并转发"))
 			return true
 		}
-		quote, err := c.restoreConversation(origin, part.Seq)
+		quote, err := c.restoreConversation(origin, part.Seq, send)
+		if !chatAccessAllowed(origin) || send.Ctx.Err() != nil {
+			return true
+		}
+		if errors.Is(err, errChatImageUnavailable) {
+			send.Reply(origin, bot.Text("无法获取原图，请重新发送图片后再试。"))
+			return true
+		}
 		if err != nil || quote == nil {
 			send.Reply(origin, bot.Text("这条合并转发没有可用的本地对话记录，可能已过期。"))
 			return true

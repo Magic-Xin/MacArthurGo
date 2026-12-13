@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image/gif"
 	"image/jpeg"
@@ -24,6 +25,8 @@ const (
 	GeminiImageModel = "gemini-3-pro-image-preview"
 )
 
+var ErrGeminiImage = errors.New("unable to read image for Gemini")
+
 var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(low|mid|medium|high)(?:\s+|$)`)
 
 type Gemini struct {
@@ -33,27 +36,26 @@ type Gemini struct {
 	httpOptions genai.HTTPOptions
 }
 
-func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Segment, history []Turn, modelName string) []string {
+func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Segment, history []Turn, modelName string) ([]string, error) {
 	originMessage, thinkingLevel := parseGeminiThinking(originMessage, modelName)
 	var contents []*genai.Content
 	for _, turn := range Conversation(history, originMessage) {
 		var parts []*genai.Part
 		for _, msg := range turn.Content {
 			switch msg.Type {
-			case "image":
-				if url := msg.URI; url != "" {
-					image, err := essentials.FetchImageData(ctx, url)
-					if err != nil {
-						log.Printf("Fetch image: %v", err)
-						continue
-					}
-					if data, imgType, err := g.ImageProcessing(image); err == nil {
-						parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
-					} else {
-						log.Printf("Image processing error: %v", err)
-					}
+			case bot.ImageKind:
+				image, err := essentials.FetchImageData(ctx, msg.URI)
+				if err != nil {
+					// Download errors can contain signed URLs. Do not log them or
+					// silently send the model a partial conversation.
+					return nil, ErrGeminiImage
 				}
-			case "text":
+				data, imgType, err := g.ImageProcessing(image)
+				if err != nil {
+					return nil, ErrGeminiImage
+				}
+				parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
+			case bot.TextKind:
 				if text := msg.Text; text != "" {
 					parts = append(parts, &genai.Part{Text: text})
 				}
@@ -69,12 +71,7 @@ func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Se
 		contents = append(contents, &genai.Content{Role: role, Parts: parts})
 	}
 
-	resp, err := g.getConversationResponse(ctx, contents, modelName, thinkingLevel)
-	if err != nil {
-		log.Printf("Get response error: %v", err)
-	}
-
-	return resp
+	return g.getConversationResponse(ctx, contents, modelName, thinkingLevel)
 }
 
 func (g *Gemini) GetResponse(ctx context.Context, parts []*genai.Part, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {

@@ -130,7 +130,10 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 				message = append([]bot.Segment{bot.Reply(42)}, message...)
 				history = []Turn{{Role: RoleUser, Content: []bot.Segment{bot.Text("quoted source")}}}
 			}
-			responses := gemini.RequireConversation(t.Context(), message, history, test.model)
+			responses, err := gemini.RequireConversation(t.Context(), message, history, test.model)
+			if err != nil {
+				t.Fatal(err)
+			}
 			prefix := "[" + test.model + "] [" + strings.ToLower(string(test.level)) + "]"
 			want := []string{
 				prefix + " answer:\nFirst answer",

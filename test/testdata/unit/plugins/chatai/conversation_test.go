@@ -154,7 +154,10 @@ func TestGeminiSerializesUserModelUserConversation(t *testing.T) {
 		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
 	}
 	history[1].Content = append(history[1].Content, bot.Image(server.URL+"/image"))
-	responses := g.RequireConversation(t.Context(), []bot.Segment{bot.Reply(42), bot.Text("low current question")}, history, GeminiFlashModel)
+	responses, err := g.RequireConversation(t.Context(), []bot.Segment{bot.Reply(42), bot.Text("low current question")}, history, GeminiFlashModel)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(responses) != 1 || !strings.HasSuffix(responses[0], "reply") {
 		t.Fatalf("response=%#v", responses)
 	}
