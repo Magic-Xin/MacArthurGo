@@ -1,12 +1,18 @@
 package plugins
 
 import (
+	"MacArthurGo/internal/adapter/milky"
+	"MacArthurGo/internal/bot"
+	"MacArthurGo/plugins/essentials"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -118,5 +124,75 @@ func TestSaveBiliLoginInfoRestrictsExistingFile(t *testing.T) {
 	}
 	if string(data) != "new" {
 		t.Errorf("file contents = %q", data)
+	}
+}
+
+func TestBiliMilkyMiniApp(t *testing.T) {
+	// A card-only event has no command or plain text for the plugin to match.
+	const card = `{"app":"com.tencent.miniapp_01","view":"view_8","meta":{"detail_1":{"title":"哔哩哔哩","qqdocurl":"https:\/\/b23.tv\/aB_2?share_source=qq"}}}`
+	payload, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := fmt.Sprintf(`{"event_type":"message_receive","self_id":900,"data":{"message_scene":"group","peer_id":100,"sender_id":200,"message_seq":42,"segments":[{"type":"light_app","data":{"app_name":"com.tencent.miniapp_01","json_payload":%s}}]}}`, payload)
+	msg, err := milky.DecodeEvent([]byte(event))
+	if err != nil || msg == nil || msg.PlainText != "" {
+		t.Fatalf("decoded message = %+v, err = %v", msg, err)
+	}
+
+	const videoURL = "https://www.bilibili.com/video/BV1abc"
+	previous := essentials.HTTPClient
+	t.Cleanup(func() { essentials.HTTPClient = previous })
+	var requests []string
+	essentials.HTTPClient = &http.Client{Transport: chatTestTransport(func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, req.URL.String())
+		resp := &http.Response{StatusCode: http.StatusOK, Request: req, Header: make(http.Header), Body: http.NoBody}
+		switch req.URL.String() {
+		case "https://b23.tv/aB_2":
+			resp.StatusCode = http.StatusFound
+			resp.Header.Set("Location", videoURL+"?p=1")
+		case videoURL + "?p=1":
+		case "https://api.bilibili.com/x/web-interface/view?bvid=BV1abc":
+			resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"aid":123,"bvid":"BV1abc","title":"测试视频","owner":{"name":"测试UP"}}}`))
+		default:
+			t.Fatalf("unexpected request %s", req.URL)
+		}
+		return resp, nil
+	})}
+	api := &chatAPI{}
+	b := &Bili{AiSummarize: &AISummarize{}}
+	b.ReceiveMessage(msg, api.session(t))
+	if len(requests) != 3 || len(api.sent) != 1 || api.targets[0] != msg.Target() {
+		t.Fatalf("requests = %v, replies = %v", requests, api.sent)
+	}
+	parts := api.last(t)
+	var text strings.Builder
+	for _, part := range parts {
+		text.WriteString(part.Text)
+	}
+	if parts[0].Type != bot.ReplyKind || parts[0].Seq != 42 || !strings.Contains(text.String(), "测试视频") || !strings.Contains(text.String(), videoURL) {
+		t.Fatal(parts)
+	}
+}
+
+func TestBiliMessageLink(t *testing.T) {
+	const text = "文字里的链接 https://www.bilibili.com/video/BV1text"
+	for _, tt := range []struct{ name, card, want string }{
+		{"mobile", `{"meta":{"detail_1":{"qqdocurl":"https://m.bilibili.com/video/av123?p=2"}}}`, "m.bilibili.com/video/av123"},
+		{"video", `{"meta":{"detail_1":{"url":"https://www.bilibili.com/video/BV1abc/?ref=b23.tv/other"}}}`, "www.bilibili.com/video/BV1abc"},
+		{"news", `{"meta":{"news":{"jumpUrl":"https://live.bilibili.com/1234?source=qq"}}}`, "live.bilibili.com/1234"},
+		{"short", `{"meta":{"detail_1":{"qqdocurl":"bili2233.cn/AbCd"}}}`, "bili2233.cn/AbCd"},
+		{"description", `{"meta":{"detail_1":{"desc":"https://b23.tv/a","preview":"https://b23.tv/b"}}}`, text},
+		{"unrelated host", `{"meta":{"detail_1":{"qqdocurl":"https://example.org/?url=https://b23.tv/a"}}}`, text},
+		{"bad video ID", `{"meta":{"detail_1":{"qqdocurl":"https://www.bilibili.com/video/x"}}}`, text},
+		{"broken JSON", `{"meta":{"detail_1":`, text},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &bot.Message{Segments: []bot.Segment{bot.Text(text), {Type: bot.AppKind, JSON: tt.card}}}
+			msg.Parse()
+			if got := biliMessageLink(msg); got != tt.want || msg.PlainText != text {
+				t.Fatalf("link = %q, plain text = %q", got, msg.PlainText)
+			}
+		})
 	}
 }

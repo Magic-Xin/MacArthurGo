@@ -2,10 +2,28 @@ package urlmatch
 
 import "regexp"
 
-var (
-	biliVideoPattern = regexp.MustCompile(`(?:m|www)\.bilibili\.com/video/(\w+)`)
-	biliLivePattern  = regexp.MustCompile(`live\.bilibili\.com/(\d+)`)
+const (
+	biliVideo = `(?:(?:m|www)\.)?bilibili\.com/video/(BV[a-zA-Z0-9]+|av[0-9]+)`
+	biliLive  = `live\.bilibili\.com/(\d+)`
+	biliShort = `(?:b23\.tv|bili2233\.cn)\\?/[\w-]+`
 )
+
+var (
+	biliVideoPattern = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_.-])` + biliVideo)
+	biliLivePattern  = regexp.MustCompile(biliLive)
+	biliShortPattern = regexp.MustCompile(biliShort)
+	// A card destination must itself be a supported link. Ignore query
+	// parameters, including any unrelated URLs embedded in them.
+	biliCardPattern = regexp.MustCompile(`^(?:(?:https?:)?//)?(` + biliShort + `|` + biliVideo + `|` + biliLive + `)(?:[/?#]|$)`)
+)
+
+func BiliCardLink(value string) (string, bool) {
+	return firstCapture(biliCardPattern, value)
+}
+
+func BiliShortLink(value string) string {
+	return biliShortPattern.FindString(value)
+}
 
 func BiliVideoID(value string) (string, bool) {
 	return firstCapture(biliVideoPattern, value)

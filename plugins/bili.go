@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -64,10 +63,6 @@ type LiveData struct {
 	Url          string
 }
 
-var (
-	biliShortPattern = regexp.MustCompile(`((b23\.tv|bili2233\.cn)\\?/\w+)`)
-)
-
 func registerBili() error {
 	login := BiliLogin{}
 	aiSummarize := AISummarize{
@@ -94,6 +89,38 @@ func (b *Bili) Run(send bot.Session) {
 	}
 }
 
+// Milky keeps mini-app cards outside PlainText. Read only the destination
+// fields, never titles, descriptions or thumbnail URLs.
+func biliMessageLink(m *bot.Message) string {
+	type links struct {
+		QQDocURL string `json:"qqdocurl"`
+		JumpURL  string `json:"jumpUrl"`
+		URL      string `json:"url"`
+	}
+	for _, segment := range m.Segments {
+		if segment.Type != bot.AppKind {
+			continue
+		}
+		var card struct {
+			Meta struct {
+				Detail links `json:"detail_1"`
+				News   links `json:"news"`
+			} `json:"meta"`
+		}
+		if json.Unmarshal([]byte(segment.JSON), &card) != nil {
+			continue
+		}
+		for _, entry := range []links{card.Meta.Detail, card.Meta.News} {
+			for _, raw := range []string{entry.QQDocURL, entry.JumpURL, entry.URL} {
+				if link, ok := urlmatch.BiliCardLink(strings.TrimSpace(raw)); ok {
+					return link
+				}
+			}
+		}
+	}
+	return m.PlainText
+}
+
 func (b *Bili) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 	if essentials.CheckArgumentArray(messageStruct.Command, []string{"/bili_login"}) && messageStruct.UserID == base.Config.Admin {
 		if messageStruct.Scene != bot.Friend {
@@ -104,9 +131,9 @@ func (b *Bili) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		return
 	}
 
-	rawMsg := messageStruct.PlainText
-	if match := biliShortPattern.FindStringSubmatch(rawMsg); match != nil {
-		replaceUrl := strings.Replace(match[1], "\\", "", -1)
+	rawMsg := biliMessageLink(messageStruct)
+	if match := urlmatch.BiliShortLink(rawMsg); match != "" {
+		replaceUrl := strings.ReplaceAll(match, "\\", "")
 		if orgUrl := essentials.GetOriginUrl(send.Ctx, "https://"+replaceUrl); orgUrl != nil {
 			rawMsg = *orgUrl
 		}
