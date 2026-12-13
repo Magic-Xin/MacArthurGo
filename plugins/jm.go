@@ -2,9 +2,9 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/internal/jmcomic"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
 	"context"
 	"errors"
 	"fmt"
@@ -31,21 +31,12 @@ type JM struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	upload    FileUploader
 	serverDir string
 	dataDir   string
 }
 
-// FileUploader consumes the file before returning. The caller owns cleanup.
-type FileUploader interface {
-	Upload(context.Context, *structs.MessageStruct, string, string) error
-}
-
-func registerJM(upload FileUploader) error {
+func registerJM() error {
 	config := base.Config.Plugins.JM
-	if config.Enable && upload == nil {
-		return errors.New("JM requires a file uploader")
-	}
 	if config.DataDir == "" {
 		config.DataDir = "data/jm"
 	}
@@ -70,11 +61,10 @@ func registerJM(upload FileUploader) error {
 		jobs:      make(chan struct{}, maxJobs),
 		ctx:       ctx,
 		cancel:    cancel,
-		upload:    upload,
 		dataDir:   config.DataDir,
 		serverDir: config.ServerDataDir,
 	}
-	return essentials.Register(&essentials.Plugin{
+	return essentials.Register(&essentials.Plugin{CommandsOnly: true,
 		Name:    "JM 本子下载",
 		Enabled: config.Enable,
 		Args:    []string{"/jm", "/jmc", "/jmi"},
@@ -82,12 +72,12 @@ func registerJM(upload FileUploader) error {
 	})
 }
 
-func (j *JM) Start(ctx context.Context, _ chan<- []byte) {
+func (j *JM) Start(send bot.Session) {
 	j.contextMu.Lock()
 	if j.cancel != nil {
 		j.cancel()
 	}
-	j.ctx, j.cancel = context.WithCancel(ctx)
+	j.ctx, j.cancel = context.WithCancel(send.Ctx)
 	j.contextMu.Unlock()
 }
 
@@ -107,44 +97,42 @@ func (j *JM) Stop() error {
 	return nil
 }
 
-func (j *JM) ReceiveMessage(message *structs.MessageStruct, send chan<- []byte) {
+func (j *JM) ReceiveMessage(message *bot.Message, send bot.Session) {
 	if message == nil || !isJMCommand(message.Command) {
 		return
 	}
-	ctx := j.currentContext()
-	segments := message.CleanMessage
+	send.Ctx = j.currentContext()
+	segments := message.Args
 	if segments == nil {
-		segments = message.Message
+		segments = message.Segments
 	}
 	request, err := jmcomic.ParseRequest(message.Command, segments)
 	if err != nil {
-		j.send(ctx, send, essentials.SendMsg(message, err.Error(), nil, false, true, ""))
+		send.Reply(message, bot.Text(err.Error()))
 		return
 	}
 	if err := jmcomic.ValidateDownloadRequest(request); err != nil {
-		j.send(ctx, send, essentials.SendMsg(message, err.Error(), nil, false, true, ""))
+		send.Reply(message, bot.Text(err.Error()))
 		return
 	}
 	if !j.startJob() {
-		j.send(ctx, send, essentials.SendMsg(message, "JM 任务已满，请稍后再试", nil, false, true, ""))
+		send.Reply(message, bot.Text("JM 任务已满，请稍后再试"))
 		return
 	}
 
 	if status := jmcomic.ProgressMessage(request); status != "" {
-		j.send(ctx, send, essentials.SendMsg(message, status, nil, false, true, ""))
+		send.Reply(message, bot.Text(status))
 	}
 	origin := *message
 	go j.runJob(request, origin, send)
 }
 
-func (*JM) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
-
-func (j *JM) runJob(request jmcomic.Request, origin structs.MessageStruct, send chan<- []byte) {
+func (j *JM) runJob(request jmcomic.Request, origin bot.Message, send bot.Session) {
 	defer j.finishJob()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Printf("JM job panic: %v", recovered)
-			j.send(j.currentContext(), send, essentials.SendMsg(&origin, "JM 处理失败，请稍后重试", nil, false, true, ""))
+			send.Reply(&origin, bot.Text("JM 处理失败，请稍后重试"))
 		}
 	}()
 
@@ -155,7 +143,7 @@ func (j *JM) runJob(request jmcomic.Request, origin structs.MessageStruct, send 
 			j.reportJobError(ctx, send, &origin, request, err)
 			return
 		}
-		j.send(ctx, send, essentials.SendMsg(&origin, jmcomic.FormatAlbumInfo(album), nil, false, true, ""))
+		send.Reply(&origin, bot.Text(jmcomic.FormatAlbumInfo(album)))
 		return
 	}
 
@@ -165,7 +153,7 @@ func (j *JM) runJob(request jmcomic.Request, origin structs.MessageStruct, send 
 	)
 	if request.Kind == jmcomic.RequestAlbum {
 		result, err = j.service.DownloadAlbumWithMetadata(ctx, request.AlbumID, j.password, func(album *jmapi.AlbumDetail) {
-			j.send(ctx, send, essentials.SendMsg(&origin, jmcomic.FormatDownloadProgress(album), nil, false, true, ""))
+			send.Reply(&origin, bot.Text(jmcomic.FormatDownloadProgress(album)))
 		})
 	} else {
 		result, err = j.service.DownloadChapter(ctx, request.AlbumID, request.Sequence, j.password)
@@ -188,10 +176,10 @@ func (j *JM) runJob(request jmcomic.Request, origin structs.MessageStruct, send 
 		return
 	}
 	status := fmt.Sprintf("PDF 已生成，共 %d 页，正在上传。\n打开密码：%s", result.PageCount, j.password)
-	j.send(ctx, send, essentials.SendMsg(&origin, status, nil, false, true, ""))
-	if err := j.upload.Upload(ctx, &origin, remote, result.UploadName); err != nil && ctx.Err() == nil {
+	send.Reply(&origin, bot.Text(status))
+	if err := send.API.UploadFile(ctx, origin.Target(), remote, result.UploadName); err != nil && ctx.Err() == nil {
 		log.Printf("JM upload: %v", err)
-		j.send(ctx, send, essentials.SendMsg(&origin, "PDF 上传未确认，请检查文件是否送达", nil, false, true, ""))
+		send.Reply(&origin, bot.Text("PDF 上传未确认，请检查文件是否送达"))
 	}
 }
 
@@ -214,7 +202,7 @@ func uploadPath(local, remote, file string) (string, error) {
 	return path.Join(remote, filepath.ToSlash(rel)), nil
 }
 
-func (j *JM) reportJobError(ctx context.Context, send chan<- []byte, origin *structs.MessageStruct, request jmcomic.Request, err error) {
+func (j *JM) reportJobError(ctx context.Context, send bot.Session, origin *bot.Message, request jmcomic.Request, err error) {
 	if errorsIsContext(err) || ctx.Err() != nil {
 		return
 	}
@@ -223,7 +211,7 @@ func (j *JM) reportJobError(ctx context.Context, send chan<- []byte, origin *str
 	if len(errorText) > 200 {
 		errorText = append(errorText[:200], '…')
 	}
-	j.send(ctx, send, essentials.SendMsg(origin, "JM 处理失败："+string(errorText), nil, false, true, ""))
+	send.Reply(origin, bot.Text("JM 处理失败："+string(errorText)))
 }
 
 func (j *JM) startJob() bool {
@@ -253,16 +241,6 @@ func (j *JM) currentContext() context.Context {
 		return context.Background()
 	}
 	return j.ctx
-}
-
-func (j *JM) send(ctx context.Context, send chan<- []byte, payload []byte) {
-	if len(payload) == 0 {
-		return
-	}
-	select {
-	case send <- payload:
-	case <-ctx.Done():
-	}
 }
 
 func isJMCommand(command string) bool {

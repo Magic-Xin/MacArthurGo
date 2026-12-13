@@ -108,3 +108,39 @@ func writeTestConfig(t *testing.T, content string) string {
 	}
 	return path
 }
+
+func TestBanListRollbackAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &base.Configuration{Address: "http://localhost", ConfigPath: filepath.Join(dir, "missing", "config.json")}
+	if err := cfg.SetBanned(42, true); err == nil || len(cfg.BannedList) != 0 {
+		t.Fatalf("ban persisted after write failure: %v", err)
+	}
+	cfg.ConfigPath = filepath.Join(dir, "config.json")
+	if err := cfg.SetBanned(42, true); err != nil {
+		t.Fatal(err)
+	}
+	var saved base.Configuration
+	raw, err := os.ReadFile(cfg.ConfigPath)
+	if err != nil || json.Unmarshal(raw, &saved) != nil || len(saved.BannedList) != 1 || saved.BannedList[0] != 42 {
+		t.Fatal("ban not persisted")
+	}
+	if err := cfg.SetBanned(42, false); err != nil || len(cfg.BannedList) != 0 {
+		t.Fatalf("unban: %v", err)
+	}
+}
+
+func TestDefaultV2Configuration(t *testing.T) {
+	previous := base.Config
+	defer func() { base.Config = previous }()
+	if err := base.LoadConfig(filepath.Join("..", "config.json.default")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(base.Config.Address, "http://") || base.Config.UpdateUrl != "" {
+		t.Fatal("unexpected V2 default endpoint")
+	}
+	for _, rule := range base.Config.Plugins.Corpus.Rules {
+		if rule.Reply == "" && len(rule.Segments) == 0 {
+			t.Fatal("empty sample corpus rule")
+		}
+	}
+}

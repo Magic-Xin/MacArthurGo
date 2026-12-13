@@ -2,12 +2,10 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -61,9 +59,9 @@ type summarySelection struct {
 }
 
 type summaryJob struct {
-	selfID     int64
-	groupID    int64
-	requestID  uint64
+	selfID  int64
+	groupID int64
+
 	selection  summarySelection
 	cutoff     int64
 	until      int64
@@ -83,19 +81,19 @@ type groupSummaryState struct {
 }
 
 type GroupSummary struct {
-	mu            sync.Mutex
-	db            *sql.DB
-	apiKey        string
-	model         string
-	summarize     summaryFunc
-	now           func() time.Time
-	ctx           context.Context
-	cancel        context.CancelFunc
-	send          chan<- []byte
-	inFlight      map[int64]*summaryJob
-	nextRequestID uint64
-	jobs          sync.WaitGroup
-	stopped       bool
+	mu        sync.Mutex
+	db        *sql.DB
+	apiKey    string
+	model     string
+	summarize summaryFunc
+	now       func() time.Time
+	ctx       context.Context
+	cancel    context.CancelFunc
+	send      bot.Session
+	inFlight  map[int64]*summaryJob
+
+	jobs    sync.WaitGroup
+	stopped bool
 }
 
 func registerGroupSummary() error {
@@ -104,7 +102,7 @@ func registerGroupSummary() error {
 	if err != nil {
 		return err
 	}
-	return essentials.Register(&essentials.Plugin{
+	return essentials.Register(&essentials.Plugin{CommandsOnly: true,
 		Name:    "群聊 AI 总结",
 		Enabled: true,
 		Args:    []string{"/sum", "/总结"},
@@ -143,12 +141,11 @@ func newGroupSummary(dir, model, apiKey string, summarize summaryFunc) (*GroupSu
 		return nil, fmt.Errorf("migrate group summary database: %w", err)
 	}
 	plugin := &GroupSummary{
-		db:            db,
-		apiKey:        apiKey,
-		model:         model,
-		now:           time.Now,
-		inFlight:      make(map[int64]*summaryJob),
-		nextRequestID: uint64(time.Now().UnixNano()),
+		db:       db,
+		apiKey:   apiKey,
+		model:    model,
+		now:      time.Now,
+		inFlight: make(map[int64]*summaryJob),
 	}
 	if summarize == nil {
 		plugin.summarize = func(ctx context.Context, lines []summaryMessage) (summaryResult, error) {
@@ -185,13 +182,13 @@ func migrateGroupSummaryDB(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func (g *GroupSummary) Start(parent context.Context, send chan<- []byte) {
+func (g *GroupSummary) Start(send bot.Session) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.ctx != nil || g.stopped {
 		return
 	}
-	g.ctx, g.cancel = context.WithCancel(parent)
+	g.ctx, g.cancel = context.WithCancel(send.Ctx)
 	g.send = send
 }
 
@@ -209,75 +206,8 @@ func (g *GroupSummary) Stop() error {
 	return g.db.Close()
 }
 
-func (g *GroupSummary) ReceiveEcho(echo *structs.EchoMessageStruct, _ chan<- []byte) {
-	if echo == nil || !strings.HasPrefix(echo.Echo, "groupSummary:") {
-		return
-	}
-	parts := strings.Split(strings.TrimPrefix(echo.Echo, "groupSummary:"), ":")
-	if len(parts) != 3 {
-		return
-	}
-	groupID, err := strconv.ParseInt(parts[0], 10, 64)
-	requestID, requestErr := strconv.ParseUint(parts[1], 10, 64)
-	page, pageErr := strconv.Atoi(parts[2])
-	if err != nil || requestErr != nil || pageErr != nil {
-		return
-	}
-	g.mu.Lock()
-	job := g.inFlight[groupID]
-	if job == nil || g.stopped || job.ctx.Err() != nil || job.fetchDone || job.pages != page || job.requestID != requestID {
-		g.mu.Unlock()
-		return
-	}
-	var data struct {
-		Messages []json.RawMessage `json:"messages"`
-		Next     *int64            `json:"next_message_seq"`
-	}
-	if echo.Status != "ok" {
-		err = fmt.Errorf("history action failed: status=%s retcode=%d message=%s", echo.Status, echo.Retcode, echo.Message)
-	} else if err = json.Unmarshal(echo.RawData, &data); err == nil {
-		if data.Messages == nil {
-			err = errors.New("history response has no messages array")
-		} else {
-			var messages []structs.MessageStruct
-			messages, err = decodeSummaryHistoryMessages(data.Messages)
-			if err == nil {
-				err = g.consumeHistoryPageLocked(job, messages, data.Next)
-			}
-		}
-	}
-	if err != nil {
-		g.failHistoryLocked(job, err)
-		g.mu.Unlock()
-		return
-	}
-	g.mu.Unlock()
-}
-
-func decodeSummaryHistoryMessages(raw []json.RawMessage) ([]structs.MessageStruct, error) {
-	messages := make([]structs.MessageStruct, 0, len(raw))
-	for _, item := range raw {
-		var message structs.MessageStruct
-		if err := json.Unmarshal(item, &message); err != nil {
-			return nil, fmt.Errorf("decode history message: %w", err)
-		}
-		var content struct {
-			Message json.RawMessage `json:"message"`
-		}
-		if err := json.Unmarshal(item, &content); err != nil {
-			return nil, fmt.Errorf("decode history content: %w", err)
-		}
-		var cqString string
-		if err := json.Unmarshal(content.Message, &cqString); err == nil {
-			message.Message = *cqcode.FromStr(cqString)
-		}
-		messages = append(messages, message)
-	}
-	return messages, nil
-}
-
-func (g *GroupSummary) ReceiveMessage(message *structs.MessageStruct, send chan<- []byte) {
-	if message == nil || message.MessageType != "group" || message.GroupId == 0 {
+func (g *GroupSummary) ReceiveMessage(message *bot.Message, send bot.Session) {
+	if message == nil || message.Scene != "group" || message.GroupID == 0 {
 		return
 	}
 	if message.Command == "/sum" || message.Command == "/总结" {
@@ -285,29 +215,29 @@ func (g *GroupSummary) ReceiveMessage(message *structs.MessageStruct, send chan<
 	}
 }
 
-func summaryPlainText(segments []cqcode.ArrayMessage) string {
+func summaryPlainText(segments []bot.Segment) string {
 	var parts []string
 	for _, segment := range segments {
 		if segment.Type != "text" {
 			continue
 		}
-		if value, ok := segment.Data["text"].(string); ok && strings.TrimSpace(value) != "" {
+		if value := segment.Text; strings.TrimSpace(value) != "" {
 			parts = append(parts, strings.TrimSpace(value))
 		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func (g *GroupSummary) handleCommand(message *structs.MessageStruct, send chan<- []byte) {
-	args := strings.Fields(summaryPlainText(message.CleanMessage))
+func (g *GroupSummary) handleCommand(message *bot.Message, send bot.Session) {
+	args := strings.Fields(summaryPlainText(message.Args))
 	if len(args) == 1 && (args[0] == "enable" || args[0] == "disable") {
-		if !isGroupSummaryAdmin(message.UserId) {
-			send <- essentials.SendMsg(message, "仅管理员可修改本群的总结开关", nil, false, true, "")
+		if !isGroupSummaryAdmin(message.UserID) {
+			send.Reply(message, bot.Text("仅管理员可修改本群的总结开关"))
 			return
 		}
 		if args[0] == "enable" {
 			if g.apiKey == "" {
-				send <- essentials.SendMsg(message, "未配置 apiKey", nil, false, true, "")
+				send.Reply(message, bot.Text("未配置 apiKey"))
 				return
 			}
 			g.setEnabled(message, send, true)
@@ -318,7 +248,7 @@ func (g *GroupSummary) handleCommand(message *structs.MessageStruct, send chan<-
 	}
 	selection, err := parseSummarySelection(args)
 	if err != nil {
-		send <- essentials.SendMsg(message, "用法：/sum 1h～4h 或 /sum 25～200；管理员可用 /sum enable、/sum disable", nil, false, true, "")
+		send.Reply(message, bot.Text("用法：/sum 1h～4h 或 /sum 25～200；管理员可用 /sum enable、/sum disable"))
 		return
 	}
 	g.triggerManual(message, send, selection)
@@ -355,37 +285,37 @@ func (g *GroupSummary) stateLocked(groupID int64) (groupSummaryState, error) {
 	return state, err
 }
 
-func (g *GroupSummary) setEnabled(message *structs.MessageStruct, send chan<- []byte, enabled bool) {
+func (g *GroupSummary) setEnabled(message *bot.Message, send bot.Session, enabled bool) {
 	g.mu.Lock()
-	state, err := g.stateLocked(message.GroupId)
+	state, err := g.stateLocked(message.GroupID)
 	if err == nil && state.enabled == enabled {
 		g.mu.Unlock()
 		if enabled {
-			send <- essentials.SendMsg(message, "本群已开启手动总结", nil, false, true, "")
+			send.Reply(message, bot.Text("本群已开启手动总结"))
 		} else {
-			send <- essentials.SendMsg(message, "本群已关闭手动总结", nil, false, true, "")
+			send.Reply(message, bot.Text("本群已关闭手动总结"))
 		}
 		return
 	}
 	if err == nil {
-		err = g.updateEnabledLocked(message.GroupId, enabled)
+		err = g.updateEnabledLocked(message.GroupID, enabled)
 	}
 	if err == nil {
-		if job := g.inFlight[message.GroupId]; job != nil {
+		if job := g.inFlight[message.GroupID]; job != nil {
 			job.cancel()
-			delete(g.inFlight, message.GroupId)
+			delete(g.inFlight, message.GroupID)
 		}
 	}
 	g.mu.Unlock()
 	if err != nil {
 		log.Printf("Group summary save enabled state: %v", err)
-		send <- essentials.SendMsg(message, "保存群总结设置失败", nil, false, true, "")
+		send.Reply(message, bot.Text("保存群总结设置失败"))
 		return
 	}
 	if enabled {
-		send <- essentials.SendMsg(message, "已开启本群手动总结：/sum 1h～4h 或 /sum 25～200", nil, false, true, "")
+		send.Reply(message, bot.Text("已开启本群手动总结：/sum 1h～4h 或 /sum 25～200"))
 	} else {
-		send <- essentials.SendMsg(message, "已关闭本群手动总结", nil, false, true, "")
+		send.Reply(message, bot.Text("已关闭本群手动总结"))
 	}
 }
 
@@ -399,9 +329,9 @@ func (g *GroupSummary) updateEnabledLocked(groupID int64, enabled bool) error {
 	return err
 }
 
-func (g *GroupSummary) triggerManual(message *structs.MessageStruct, send chan<- []byte, selection summarySelection) {
+func (g *GroupSummary) triggerManual(message *bot.Message, send bot.Session, selection summarySelection) {
 	g.mu.Lock()
-	state, err := g.stateLocked(message.GroupId)
+	state, err := g.stateLocked(message.GroupID)
 	response := ""
 	var job *summaryJob
 	now := g.now()
@@ -410,12 +340,12 @@ func (g *GroupSummary) triggerManual(message *structs.MessageStruct, send chan<-
 		response = "读取群总结设置失败"
 	case !state.enabled:
 		response = "本群未开启手动总结，请管理员使用 /sum enable"
-	case g.inFlight[message.GroupId] != nil:
+	case g.inFlight[message.GroupID] != nil:
 		response = "本群正在生成总结，请稍后"
-	case !isGroupSummaryAdmin(message.UserId) && now.Unix() < state.lastManual+int64(groupSummaryCooldown.Seconds()):
+	case !isGroupSummaryAdmin(message.UserID) && now.Unix() < state.lastManual+int64(groupSummaryCooldown.Seconds()):
 		response = "本群每小时只能手动总结一次，请稍后再试"
 	default:
-		job, err = g.startSummaryLocked(message.SelfId, message.GroupId, selection, !isGroupSummaryAdmin(message.UserId), now)
+		job, err = g.startSummaryLocked(message.SelfID, message.GroupID, selection, !isGroupSummaryAdmin(message.UserID), now)
 		if err != nil {
 			response = "启动群总结失败"
 		}
@@ -425,12 +355,12 @@ func (g *GroupSummary) triggerManual(message *structs.MessageStruct, send chan<-
 		log.Printf("Group summary manual trigger: %v", err)
 	}
 	if response != "" {
-		send <- essentials.SendMsg(message, response, nil, false, true, "")
+		send.Reply(message, bot.Text(response))
 		return
 	}
 	// Queue the reply before the history request so users see that work started.
-	send <- essentials.SendMsg(message, "收到，正在读取群聊记录并生成总结，请稍候", nil, false, true, "")
-	go g.requestHistoryPage(job, 0)
+	send.Reply(message, bot.Text("收到，正在读取群聊记录并生成总结，请稍候"))
+	go g.runSummaryJob(job)
 }
 
 var errNoSummaryMessages = errors.New("no text messages to summarize")
@@ -440,7 +370,7 @@ func isGroupSummaryAdmin(userID int64) bool {
 }
 
 func (g *GroupSummary) startSummaryLocked(selfID, groupID int64, selection summarySelection, rateLimited bool, now time.Time) (*summaryJob, error) {
-	if g.stopped || g.ctx == nil || g.ctx.Err() != nil || g.send == nil {
+	if g.stopped || g.ctx == nil || g.ctx.Err() != nil || g.send.API == nil {
 		return nil, errors.New("group summary plugin is not running")
 	}
 	if rateLimited {
@@ -449,78 +379,68 @@ func (g *GroupSummary) startSummaryLocked(selfID, groupID int64, selection summa
 		}
 	}
 	ctx, cancel := context.WithCancel(g.ctx)
-	g.nextRequestID++
-	job := &summaryJob{selfID: selfID, groupID: groupID, requestID: g.nextRequestID, selection: selection,
+
+	job := &summaryJob{selfID: selfID, groupID: groupID, selection: selection,
 		until: now.Unix(), cancel: cancel, ctx: ctx, seen: make(map[int64]bool)}
 	if selection.hours > 0 {
 		job.cutoff = now.Add(-time.Duration(selection.hours) * time.Hour).Unix()
 	}
 	g.inFlight[groupID] = job
 	g.jobs.Add(1)
-	go func() {
-		defer g.jobs.Done()
-		select {
-		case <-ctx.Done():
-		case <-time.After(groupSummaryFetchTimeout):
-			g.mu.Lock()
-			if g.inFlight[groupID] == job && !job.fetchDone {
-				g.failHistoryLocked(job, errors.New("group history request timed out"))
-			}
-			g.mu.Unlock()
-		}
-	}()
 	return job, nil
 }
 
-func (g *GroupSummary) requestHistoryPage(job *summaryJob, page int) {
-	params := map[string]any{"group_id": job.groupID, "limit": groupSummaryPageSize}
-	if page > 0 {
-		params["start_message_seq"] = job.pageID
+// A single goroutine owns a job's cursor and all accumulated lines.
+func (g *GroupSummary) fetchHistory(job *summaryJob) error {
+	ctx, cancel := context.WithTimeout(job.ctx, groupSummaryFetchTimeout)
+	defer cancel()
+	for !job.fetchDone {
+		page, err := g.send.API.GroupHistory(ctx, job.groupID, job.pageID, groupSummaryPageSize)
+		if err != nil {
+			return err
+		}
+		if err := g.consumeHistoryPage(job, page.Messages, page.Next); err != nil {
+			return err
+		}
 	}
-	request := essentials.SendAction("get_history_messages", params, fmt.Sprintf("groupSummary:%d:%d:%d", job.groupID, job.requestID, page))
-	select {
-	case <-job.ctx.Done():
-	case g.send <- request:
-	}
+	return nil
 }
 
-// consumeHistoryPageLocked walks backward until the requested time or text count
-// is covered. History is only held in memory while this request is running.
-func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []structs.MessageStruct, next *int64) error {
+func (g *GroupSummary) consumeHistoryPage(job *summaryJob, messages []bot.Message, next *int64) error {
 	if len(messages) == 0 && next == nil {
-		g.finishHistoryLocked(job)
+		job.fetchDone = true
 		return nil
 	}
 	if job.pages >= groupSummaryMaxPages {
 		return fmt.Errorf("history exceeded %d pages", groupSummaryMaxPages)
 	}
-	var oldest structs.MessageStruct
+	var oldest bot.Message
 	reached := false
 
 	botID, _ := essentials.Info.ForwardSender(job.selfID)
 	for _, message := range messages {
-		if message.MessageId == 0 || message.Time <= 0 {
+		if message.Seq == 0 || message.Time <= 0 {
 			continue
 		}
-		if oldest.MessageId == 0 || message.Time < oldest.Time {
+		if oldest.Seq == 0 || message.Time < oldest.Time {
 			oldest = message
 		}
-		if job.seen[message.MessageId] {
+		if job.seen[message.Seq] {
 			continue
 		}
-		job.seen[message.MessageId] = true
+		job.seen[message.Seq] = true
 
 		if job.selection.hours > 0 && message.Time < job.cutoff {
 			reached = true
 			continue
 		}
-		if message.Time > job.until || (message.GroupId != 0 && message.GroupId != job.groupID) {
+		if message.Time > job.until || (message.GroupID != 0 && message.GroupID != job.groupID) {
 			continue
 		}
-		if botID != "" && strconv.FormatInt(message.UserId, 10) == botID {
+		if botID != 0 && message.UserID == botID {
 			continue
 		}
-		content := summaryPlainText(message.Message)
+		content := summaryPlainText(message.Segments)
 		if content == "" || isSummaryCommandText(content) {
 			continue
 		}
@@ -529,18 +449,18 @@ func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []stru
 			name = strings.TrimSpace(message.Sender.Nickname)
 		}
 		if name == "" {
-			name = strconv.FormatInt(message.UserId, 10)
+			name = strconv.FormatInt(message.UserID, 10)
 		}
-		job.lines = append(job.lines, summaryMessage{ID: message.MessageId, Time: time.Unix(message.Time, 0), Name: name, Content: content})
+		job.lines = append(job.lines, summaryMessage{ID: message.Seq, Time: time.Unix(message.Time, 0), Name: name, Content: content})
 	}
-	if len(messages) > 0 && oldest.MessageId == 0 {
+	if len(messages) > 0 && oldest.Seq == 0 {
 		return errors.New("history page has no usable message IDs")
 	}
 	if job.pageOldest > 0 && oldest.Time > job.pageOldest {
 		return errors.New("group history pagination moved forward")
 	}
 	if reached || (job.selection.count > 0 && len(job.lines) >= job.selection.count) || next == nil {
-		g.finishHistoryLocked(job)
+		job.fetchDone = true
 		return nil
 	}
 	if *next <= 0 || (job.pageID > 0 && *next >= job.pageID) {
@@ -554,7 +474,6 @@ func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []stru
 		job.pageOldest = oldest.Time
 	}
 	job.pages++
-	go g.requestHistoryPage(job, job.pages)
 	return nil
 }
 
@@ -563,12 +482,30 @@ func isSummaryCommandText(text string) bool {
 	return len(fields) > 0 && (fields[0] == "/sum" || fields[0] == "/总结")
 }
 
-func (g *GroupSummary) finishHistoryLocked(job *summaryJob) {
-	job.fetchDone = true
+func (g *GroupSummary) runSummaryJob(job *summaryJob) {
+	defer g.jobs.Done()
+	defer job.cancel()
+	defer func() {
+		g.mu.Lock()
+		if g.inFlight[job.groupID] == job {
+			delete(g.inFlight, job.groupID)
+		}
+		g.mu.Unlock()
+	}()
+	send := bot.Session{Ctx: job.ctx, API: g.send.API}
+	request := &bot.Message{Scene: bot.Group, GroupID: job.groupID}
+	if err := g.fetchHistory(job); err != nil {
+		if job.ctx.Err() == nil {
+			log.Printf("Group history: %v", err)
+			send.Send(request, bot.Text("读取群聊历史失败，请稍后重试"))
+		}
+		return
+	}
+	if job.ctx.Err() != nil {
+		return
+	}
 	if len(job.lines) == 0 {
-		delete(g.inFlight, job.groupID)
-		job.cancel()
-		go g.sendTextSoon(job.groupID, "所选范围内暂无可总结的文字消息")
+		send.Send(request, bot.Text("所选范围内暂无可总结的文字消息"))
 		return
 	}
 	sort.SliceStable(job.lines, func(i, j int) bool {
@@ -580,75 +517,26 @@ func (g *GroupSummary) finishHistoryLocked(job *summaryJob) {
 	if job.selection.count > 0 && len(job.lines) > job.selection.count {
 		job.lines = job.lines[len(job.lines)-job.selection.count:]
 	}
-	g.jobs.Add(1)
-	go g.runSummaryJob(job.ctx, job)
-}
-
-func (g *GroupSummary) failHistoryLocked(job *summaryJob, err error) {
-	delete(g.inFlight, job.groupID)
-	job.cancel()
-	go g.sendTextSoon(job.groupID, "读取群聊历史失败，请稍后重试")
-	log.Printf("Group summary history failed for group %d: %v", job.groupID, err)
-}
-
-func (g *GroupSummary) runSummaryJob(ctx context.Context, job *summaryJob) {
-	defer g.jobs.Done()
-	defer job.cancel()
-	result, err := g.summarize(ctx, job.lines)
-	if err == nil {
-		result.Summary = strings.TrimSpace(result.Summary)
-		result.Roast = strings.TrimSpace(result.Roast)
-	}
-	if err == nil && (strings.TrimSpace(result.Summary) == "" || strings.TrimSpace(result.Roast) == "") {
-		err = errors.New("AI returned an empty summary or roast")
-	}
-	g.mu.Lock()
-	if g.stopped || g.inFlight[job.groupID] != job {
-		g.mu.Unlock()
+	result, err := g.summarize(job.ctx, job.lines)
+	if job.ctx.Err() != nil {
 		return
 	}
-	if err != nil {
-		delete(g.inFlight, job.groupID)
-		g.mu.Unlock()
-		log.Printf("Group summary AI failed for group %d: %v", job.groupID, err)
-		g.sendText(ctx, job.groupID, "群总结生成失败，请稍后重试")
-		return
-	}
-	send := g.send
-	g.mu.Unlock()
-	if send == nil {
-		g.mu.Lock()
-		if g.inFlight[job.groupID] == job {
-			delete(g.inFlight, job.groupID)
-		}
-		g.mu.Unlock()
-		log.Printf("Group summary has no outbound channel for group %d", job.groupID)
+	result.Summary = strings.TrimSpace(result.Summary)
+	result.Roast = strings.TrimSpace(result.Roast)
+	if err != nil || result.Summary == "" || result.Roast == "" {
+		log.Printf("Group summary failed or empty: %v", err)
+		send.Send(request, bot.Text("群总结生成失败，请稍后重试"))
 		return
 	}
 	start := formatGroupSummaryTime(job.lines[0].Time)
 	end := formatGroupSummaryTime(job.lines[len(job.lines)-1].Time)
 	header := fmt.Sprintf("本次总结消息时间段为 %s - %s，共 %d 条消息（北京时间 UTC+8）", start, end, len(job.lines))
 	botID, botName := essentials.Info.ForwardSender(job.selfID)
-	nodes := []structs.ForwardNode{
-		*essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(header)}),
-		*essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(simplifySummaryMarkdown(result.Summary))}),
-		*essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text("AI 锐评：" + trimRoastSentences(result.Roast))}),
+	var nodes []bot.Node
+	for _, text := range []string{header, simplifySummaryMarkdown(result.Summary), "AI 锐评：" + trimRoastSentences(result.Roast)} {
+		nodes = append(nodes, bot.Node{UserID: botID, Name: botName, Segments: []bot.Segment{bot.Text(text)}})
 	}
-	request := &structs.MessageStruct{MessageType: "group", GroupId: job.groupID}
-	select {
-	case <-ctx.Done():
-		g.mu.Lock()
-		if g.inFlight[job.groupID] == job {
-			delete(g.inFlight, job.groupID)
-		}
-		g.mu.Unlock()
-	case send <- essentials.SendGroupForward(request, nodes, ""):
-		g.mu.Lock()
-		if g.inFlight[job.groupID] == job {
-			delete(g.inFlight, job.groupID)
-		}
-		g.mu.Unlock()
-	}
+	send.Forward(request, nodes)
 }
 
 func simplifySummaryMarkdown(summary string) string {
@@ -668,23 +556,6 @@ func trimRoastSentences(roast string) string {
 		}
 	}
 	return roast
-}
-
-func (g *GroupSummary) sendText(ctx context.Context, groupID int64, text string) {
-	if g.send == nil {
-		return
-	}
-	request := &structs.MessageStruct{MessageType: "group", GroupId: groupID}
-	select {
-	case <-ctx.Done():
-	case g.send <- essentials.SendMsg(request, text, nil, false, false, ""):
-	}
-}
-
-func (g *GroupSummary) sendTextSoon(groupID int64, text string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	g.sendText(ctx, groupID, text)
 }
 
 func summarizeGroupWithGemini(ctx context.Context, apiKey, model string, lines []summaryMessage) (summaryResult, error) {

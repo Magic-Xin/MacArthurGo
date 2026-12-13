@@ -2,6 +2,7 @@ package test
 
 import (
 	"MacArthurGo/internal/adapter/milky"
+	"MacArthurGo/internal/bot"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,9 +20,9 @@ func milkyServer(t *testing.T, handler http.HandlerFunc) *milky.Client {
 }
 
 func TestMilkyReferenceScope(t *testing.T) {
-	want := milky.Ref{Scene: "group", Peer: 123, Seq: 9007199254740993}
+	want := bot.Ref{Scene: "group", Peer: 123, Seq: 9007199254740993}
 	api := milkyServer(t, func(w http.ResponseWriter, r *http.Request) {
-		var ref milky.Ref
+		var ref bot.Ref
 		if r.URL.Path != "/api/get_message" || json.NewDecoder(r.Body).Decode(&ref) != nil || ref != want {
 			t.Errorf("bad reference request: %s %+v", r.URL.Path, ref)
 		}
@@ -82,8 +83,8 @@ func TestMilkySendFailures(t *testing.T) {
 				}
 				fmt.Fprint(w, tc.body)
 			})
-			var rejection *milky.Rejection
-			_, err := api.Send(t.Context(), milky.Target{UserID: 42}, []milky.Outgoing{{Type: "text", Data: map[string]string{"text": "hello"}}})
+			var rejection *bot.Rejection
+			_, err := api.Send(t.Context(), bot.Target{UserID: 42}, []bot.Segment{bot.Text("hello")})
 			if err == nil || errors.As(err, &rejection) != tc.rejected {
 				t.Fatalf("unexpected error %v", err)
 			}
@@ -100,15 +101,15 @@ func TestMilkySendFailures(t *testing.T) {
 func TestMilkyUploadFile(t *testing.T) {
 	for _, tc := range []struct {
 		scene  string
-		target milky.Target
+		target bot.Target
 	}{
-		{"group", milky.Target{GroupID: 123}},
-		{"private", milky.Target{UserID: 456}},
+		{"group", bot.Target{GroupID: 123}},
+		{"private", bot.Target{UserID: 456}},
 	} {
 		t.Run(tc.scene, func(t *testing.T) {
 			api := milkyServer(t, func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
-					milky.Target
+					bot.Target
 					URI  string `json:"file_uri"`
 					Name string `json:"file_name"`
 				}
@@ -121,5 +122,61 @@ func TestMilkyUploadFile(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestMilkyForwardPayload(t *testing.T) {
+	api := milkyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Group   int64 `json:"group_id"`
+			Message []struct {
+				Type string
+				Data struct {
+					Messages []struct {
+						ID       int64  `json:"user_id"`
+						Name     string `json:"sender_name"`
+						Segments []struct {
+							Type string
+							Data struct{ Text, URI string }
+						}
+					}
+				}
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.URL.Path != "/api/send_group_message" || req.Group != 77 || len(req.Message) != 1 || req.Message[0].Type != "forward" {
+			t.Error(req)
+			return
+		}
+		nodes := req.Message[0].Data.Messages
+		if len(nodes) != 2 || nodes[0].ID != 9007199254740993 || nodes[0].Name != "user" || nodes[0].Segments[0].Data.Text != "hello" || nodes[1].Segments[0].Data.URI != "base64://YWJj" {
+			t.Error(nodes)
+		}
+		fmt.Fprint(w, `{"status":"ok","retcode":0,"data":{"message_seq":100,"time":22}}`)
+	})
+	send := bot.Session{Ctx: t.Context(), API: api}
+	receipt, err := send.Forward(&bot.Message{Scene: bot.Group, GroupID: 77}, []bot.Node{
+		{UserID: 9007199254740993, Name: "user", Segments: []bot.Segment{bot.Text("hello")}},
+		{UserID: 3, Name: "assistant", Segments: []bot.Segment{bot.Image("base64://YWJj")}},
+	})
+	if err != nil || receipt.Seq != 100 {
+		t.Fatalf("receipt=%+v error=%v", receipt, err)
+	}
+}
+
+func TestMilkyHistoryContent(t *testing.T) {
+	api := milkyServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"status":"ok","retcode":0,"data":{"messages":[{"message_scene":"group","peer_id":77,"message_seq":33,"sender_id":21,"group_member":{"card":"Tom"},"segments":[{"type":"text","data":{"text":"hello"}},{"type":"image","data":{"temp_url":"https://example.org/a.png"}},{"type":"reply","data":{"message_seq":32}}]}],"next_message_seq":30}}`)
+	})
+	page, err := api.GroupHistory(t.Context(), 77, 0, 30)
+	if err != nil || page.Next == nil || *page.Next != 30 || len(page.Messages) != 1 {
+		t.Fatalf("page=%+v, err=%v", page, err)
+	}
+	m := page.Messages[0]
+	if m.Sender.Card != "Tom" || m.UserID != 21 || len(m.Segments) != 3 || m.Segments[0].Text != "hello" || m.Segments[1].URI == "" || m.Segments[2].Seq != 32 {
+		t.Fatal(m)
 	}
 }

@@ -1,22 +1,18 @@
-package client
+package milky
 
 import (
-	"MacArthurGo/internal/adapter/milky"
+	"MacArthurGo/internal/bot"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"runtime"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
 const (
-	defaultQueueSize    = 256
 	defaultReadLimit    = 8 << 20
 	writeTimeout        = 10 * time.Second
 	pongTimeout         = 60 * time.Second
@@ -26,51 +22,22 @@ const (
 	stableConnectionAge = time.Minute
 )
 
-type EventHandler func([]byte, chan<- []byte) error
-
-type Options struct {
-	Address      string
-	AuthToken    string
-	QueueSize    int
-	Workers      int
-	EventHandler EventHandler
-	OnConnected  func()
-	Dialer       *websocket.Dialer
-	ReconnectMin time.Duration
-	ReconnectMax time.Duration
+type EventOptions struct {
+	Dialer                     *websocket.Dialer
+	ReconnectMin, ReconnectMax time.Duration
+	OnConnected                func()
+	EventHandler               func(context.Context, *bot.Message)
 }
 
-// Client owns a persistent inbound worker pool and outbound queue. Individual
-// WebSocket connections can be replaced without changing the channel plugins
-// use to send actions.
-type Client struct {
-	api          *milky.Client
-	address      string
-	authToken    string
-	dialer       *websocket.Dialer
-	handler      EventHandler
-	onConnected  func()
-	workers      int
-	reconnectMin time.Duration
-	reconnectMax time.Duration
-	outbound     chan []byte
-	events       chan []byte
-	results      chan []byte
+type EventStream struct {
+	address, authToken         string
+	dialer                     *websocket.Dialer
+	reconnectMin, reconnectMax time.Duration
+	onConnected                func()
+	handler                    func(context.Context, *bot.Message)
 }
 
-func New(options Options) *Client {
-	queueSize := options.QueueSize
-	if queueSize <= 0 {
-		queueSize = defaultQueueSize
-	}
-	workers := options.Workers
-	if workers <= 0 {
-		workers = max(4, runtime.GOMAXPROCS(0))
-	}
-	handler := options.EventHandler
-	if handler == nil {
-		handler = MessageFactory
-	}
+func (api *Client) Events(options EventOptions) *EventStream {
 	dialer := options.Dialer
 	if dialer == nil {
 		clone := *websocket.DefaultDialer
@@ -84,56 +51,27 @@ func New(options Options) *Client {
 	if reconnectMax < reconnectMin {
 		reconnectMax = maxReconnectDelay
 	}
-	api := milky.New(options.Address, options.AuthToken)
-	return &Client{
-		api:          api,
-		onConnected:  options.OnConnected,
+	return &EventStream{
 		address:      api.EventURL(),
-		authToken:    options.AuthToken,
+		onConnected:  options.OnConnected,
+		authToken:    api.token,
 		dialer:       dialer,
-		handler:      handler,
-		workers:      workers,
+		handler:      options.EventHandler,
 		reconnectMin: reconnectMin,
 		reconnectMax: reconnectMax,
-		outbound:     make(chan []byte, queueSize),
-		events:       make(chan []byte, queueSize),
-		results:      make(chan []byte, queueSize),
 	}
-}
-
-func (c *Client) Sender() chan<- []byte {
-	return c.outbound
 }
 
 // Run maintains the WebSocket connection until ctx is canceled. Disconnects
 // are retried with bounded exponential backoff.
-func (c *Client) Run(ctx context.Context) error {
+func (c *EventStream) Run(ctx context.Context) error {
 	if c.address == "" {
 		return errors.New("websocket address is empty")
 	}
 
-	workerCtx, cancelWorkers := context.WithCancel(ctx)
-	workersDone := c.startWorkers(workerCtx)
-	actionsDone := make(chan struct{})
-	go func() { defer close(actionsDone); c.runActions(workerCtx) }()
-	defer func() {
-		cancelWorkers()
-		<-actionsDone
-		timer := time.NewTimer(writeTimeout)
-		defer timer.Stop()
-		for {
-			select {
-			case <-workersDone:
-				return
-			case <-c.outbound:
-				// A callback may be sending while the HTTP worker has stopped.
-				// Drain queued actions so it can release its plugin lock.
-			case <-timer.C:
-				log.Printf("Timed out waiting for event workers to stop")
-				return
-			}
-		}
-	}()
+	if c.handler == nil {
+		return errors.New("missing event handler")
+	}
 
 	delay := c.reconnectMin
 	for {
@@ -157,36 +95,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Client) startWorkers(ctx context.Context) <-chan struct{} {
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	consume := func(queue <-chan []byte) {
-		defer wg.Done()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case event := <-queue:
-				if err := c.handler(event, c.outbound); err != nil {
-					log.Printf("Handle plugin event: %v", err)
-				}
-			}
-		}
-	}
-	wg.Add(c.workers + 1)
-	for range c.workers {
-		go consume(c.events)
-	}
-	// Reserve capacity for HTTP results even during an event burst.
-	go consume(c.results)
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	return done
-}
-
-func (c *Client) runConnection(ctx context.Context) error {
+func (c *EventStream) runConnection(ctx context.Context) error {
 	header := make(http.Header)
 	if c.authToken != "" {
 		header.Set("Authorization", "Bearer "+c.authToken)
@@ -226,7 +135,7 @@ func (c *Client) runConnection(ctx context.Context) error {
 	}
 }
 
-func (c *Client) readPump(ctx context.Context, conn *websocket.Conn) error {
+func (c *EventStream) readPump(ctx context.Context, conn *websocket.Conn) error {
 	conn.SetReadLimit(defaultReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(pongTimeout))
 	conn.SetPongHandler(func(string) error {
@@ -241,7 +150,7 @@ func (c *Client) readPump(ctx context.Context, conn *websocket.Conn) error {
 			}
 			return fmt.Errorf("read websocket: %w", err)
 		}
-		self, m, err := milky.DecodeEvent(message)
+		m, err := DecodeEvent(message)
 		if err != nil {
 			log.Printf("Invalid Milky event: %v", err)
 			continue
@@ -249,19 +158,11 @@ func (c *Client) readPump(ctx context.Context, conn *websocket.Conn) error {
 		if m == nil {
 			continue
 		}
-		message, err = json.Marshal(pluginMessage(self, *m))
-		if err != nil {
-			return err
-		}
-		select {
-		case c.events <- message:
-		case <-ctx.Done():
-			return nil
-		}
+		c.handler(ctx, m)
 	}
 }
 
-func (c *Client) pingPump(ctx context.Context, conn *websocket.Conn) error {
+func (c *EventStream) pingPump(ctx context.Context, conn *websocket.Conn) error {
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
 	for {

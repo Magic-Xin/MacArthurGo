@@ -1,7 +1,7 @@
 package jmcomic
 
 import (
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -110,7 +110,7 @@ func (photoSourceNormalizer) BeforePhoto(_ jmapi.PluginContext, photo *jmapi.Pho
 	return nil
 }
 
-func ParseRequest(command string, message []cqcode.ArrayMessage) (Request, error) {
+func ParseRequest(command string, message []bot.Segment) (Request, error) {
 	words := messageWords(message)
 	if len(words) > 0 && words[0] == command {
 		words = words[1:]
@@ -589,16 +589,13 @@ func (s *Service) clientConfig(domains []string) jmapi.Config {
 	}
 }
 
-func messageWords(message []cqcode.ArrayMessage) []string {
+func messageWords(message []bot.Segment) []string {
 	var words []string
 	for _, segment := range message {
 		if segment.Type != "text" {
 			continue
 		}
-		text, ok := segment.Data["text"].(string)
-		if !ok {
-			continue
-		}
+		text := segment.Text
 		words = append(words, strings.Fields(text)...)
 	}
 	return words

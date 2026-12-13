@@ -3,6 +3,7 @@ package chatai
 import (
 	"MacArthurGo/plugins/essentials"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -16,11 +17,7 @@ type QWen struct {
 	ApiKey  string
 }
 
-func (q *QWen) RequireAnswer(str string) []string {
-	return q.RequireConversation([]TextMessage{{Role: RoleUser, Content: str}})
-}
-
-func (q *QWen) RequireConversation(conversation []TextMessage) []string {
+func (q *QWen) RequireConversation(ctx context.Context, conversation []TextMessage) []string {
 	var res []string
 	const api = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation"
 
@@ -40,7 +37,7 @@ func (q *QWen) RequireConversation(conversation []TextMessage) []string {
 		return res
 	}
 
-	req, err := http.NewRequest("POST", api, bytes.NewBuffer(jsonPayload))
+	req, err := http.NewRequestWithContext(ctx, "POST", api, bytes.NewBuffer(jsonPayload))
 	if err != nil {
 		log.Printf("QWen request error: %v", err)
 		res = append(res, fmt.Sprintf("QWen request error: %v", err))

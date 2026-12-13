@@ -1,6 +1,7 @@
 package base
 
 import (
+	"MacArthurGo/internal/bot"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -39,13 +41,14 @@ type Configuration struct {
 		Corpus struct {
 			Enable bool `json:"enable"`
 			Rules  []struct {
-				Regexp  string  `json:"regexp"`
-				Reply   string  `json:"reply"`
-				IsReply bool    `json:"isReply"`
-				IsAt    bool    `json:"isAt"`
-				Scene   string  `json:"scene"`
-				Users   []int64 `json:"users"`
-				Groups  []int64 `json:"groups"`
+				Segments []bot.Segment `json:"segments,omitempty"`
+				Regexp   string        `json:"regexp"`
+				Reply    string        `json:"reply"`
+				IsReply  bool          `json:"isReply"`
+				IsAt     bool          `json:"isAt"`
+				Scene    string        `json:"scene"`
+				Users    []int64       `json:"users"`
+				Groups   []int64       `json:"groups"`
 			} `json:"rules"`
 		} `json:"corpus"`
 		OriginPic struct {
@@ -313,6 +316,16 @@ func (c *Configuration) SetChatAIWhitelist(group bool, id int64, enabled bool) e
 	if group {
 		list = &c.Plugins.ChatAI.GroupWhitelist
 	}
+	return c.setMembershipLocked(list, id, enabled)
+}
+
+func (c *Configuration) SetBanned(id int64, enabled bool) error {
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	return c.setMembershipLocked(&c.BannedList, id, enabled)
+}
+
+func (c *Configuration) setMembershipLocked(list *[]int64, id int64, enabled bool) error {
 	previous := *list
 	if slices.Contains(previous, id) == enabled {
 		return nil
@@ -337,8 +350,27 @@ func (c *Configuration) writeConfigLocked() error {
 	conf = pretty.Pretty(conf)
 	conf = append(conf, '\n')
 
-	if err := os.WriteFile(c.ConfigPath, conf, 0600); err != nil {
-		return fmt.Errorf("write config %q: %w", c.ConfigPath, err)
+	// Publish a complete file in one rename, including for concurrent readers.
+	path := c.ConfigPath
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".macarthurgo-config-*")
+	if err != nil {
+		return fmt.Errorf("create temporary config: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(conf); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("replace config: %w", err)
 	}
 	log.Println("Config updated!")
 	return nil

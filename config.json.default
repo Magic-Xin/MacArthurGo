@@ -19,7 +19,7 @@
         },
         {
           "regexp": "^g$",
-          "reply": "reply group",
+          "segments": [{"type": "text", "text": "reply group"}],
           "scene": "group"
         },
         {
@@ -27,7 +27,7 @@
           "reply": "reply private",
           "isReply": true,
           "isAt": false,
-          "scene": "private"
+          "scene": "friend"
         }
       ]
     },

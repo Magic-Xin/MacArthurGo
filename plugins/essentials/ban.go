@@ -2,7 +2,7 @@ package essentials
 
 import (
 	"MacArthurGo/base"
-	"MacArthurGo/structs"
+	"MacArthurGo/internal/bot"
 	"fmt"
 	"strconv"
 )
@@ -13,7 +13,7 @@ var BanList Ban
 
 func registerBan() error {
 	BanList = Ban{}
-	plugin := &Plugin{
+	plugin := &Plugin{CommandsOnly: true,
 		Name:    "ban",
 		Enabled: true,
 		Args:    []string{"/ban", "/unban", "/ban-list"},
@@ -22,8 +22,8 @@ func registerBan() error {
 	return Register(plugin)
 }
 
-func (b *Ban) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
-	if messageStruct.UserId != base.Config.Admin || !CheckArgumentArray(messageStruct.Command, []string{"/ban", "/unban", "/ban-list"}) {
+func (b *Ban) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
+	if messageStruct.UserID != base.Config.Admin || !CheckArgumentArray(messageStruct.Command, []string{"/ban", "/unban", "/ban-list"}) {
 		return
 	}
 
@@ -34,7 +34,7 @@ func (b *Ban) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- [
 			message += strconv.FormatInt(v, 10) + "\n"
 		}
 		base.Config.Mutex.RUnlock()
-		send <- SendMsg(messageStruct, message, nil, false, true, "")
+		send.Reply(messageStruct, bot.Text(message))
 		return
 	} else {
 		var (
@@ -42,65 +42,47 @@ func (b *Ban) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- [
 			err    error
 		)
 
-		for _, m := range messageStruct.CleanMessage {
-			if m.Type == "at" {
-				target, err = strconv.ParseInt(m.Data["qq"].(string), 10, 64)
+		for _, m := range messageStruct.Args {
+			if m.Type == "mention" {
+				target, err = m.UserID, nil
 			}
 			if m.Type == "text" && target == 0 {
-				target, err = strconv.ParseInt(m.Data["text"].(string), 10, 64)
+				target, err = strconv.ParseInt(m.Text, 10, 64)
 			}
 		}
 		if err != nil {
-			send <- SendMsg(messageStruct, "参数错误, 无法解析目标 qq 号", nil, false, true, "")
+			send.Reply(messageStruct, bot.Text("参数错误, 无法解析目标 qq 号"))
 			return
 		}
-		if target == 0 {
-			send <- SendMsg(messageStruct, "参数错误, 请指定目标 qq 号", nil, false, true, "")
+		if target <= 0 {
+			send.Reply(messageStruct, bot.Text("参数错误, 请指定目标 qq 号"))
 			return
 		}
 		if target == base.Config.Admin {
-			send <- SendMsg(messageStruct, "无法封禁管理员", nil, false, true, "")
+			send.Reply(messageStruct, bot.Text("无法封禁管理员"))
 			return
 		}
 
-		if messageStruct.Command == "/ban" {
-			if b.IsBanned(target) {
-				send <- SendMsg(messageStruct, "该用户已被封禁，请勿重复封禁", nil, false, true, "")
-				return
+		enabled := messageStruct.Command == "/ban"
+		if b.IsBanned(target) == enabled {
+			text := "该用户未被封禁"
+			if enabled {
+				text = "该用户已被封禁，请勿重复封禁"
 			}
-			base.Config.Mutex.Lock()
-			base.Config.BannedList = append(base.Config.BannedList, target)
-			base.Config.Mutex.Unlock()
-			if err := base.Config.UpdateConfig(); err != nil {
-				send <- SendMsg(messageStruct, fmt.Sprintf("保存配置失败: %v", err), nil, false, true, "")
-				return
-			}
-			send <- SendMsg(messageStruct, fmt.Sprintf("已封禁用户: %v", target), nil, false, true, "")
+			send.Reply(messageStruct, bot.Text(text))
 			return
 		}
-		if messageStruct.Command == "/unban" {
-			if !b.IsBanned(target) {
-				send <- SendMsg(messageStruct, "该用户未被封禁", nil, false, true, "")
-				return
-			}
-			base.Config.Mutex.Lock()
-			for i, v := range base.Config.BannedList {
-				if v == target {
-					base.Config.BannedList = append(base.Config.BannedList[:i], base.Config.BannedList[i+1:]...)
-					break
-				}
-			}
-			base.Config.Mutex.Unlock()
-			if err := base.Config.UpdateConfig(); err != nil {
-				send <- SendMsg(messageStruct, fmt.Sprintf("保存配置失败: %v", err), nil, false, true, "")
-				return
-			}
-			send <- SendMsg(messageStruct, fmt.Sprintf("已解封用户: %v", target), nil, false, true, "")
+		if err := base.Config.SetBanned(target, enabled); err != nil {
+			send.Reply(messageStruct, bot.Text("保存配置失败，封禁列表未更改"))
+			return
 		}
+		verb := "解封"
+		if enabled {
+			verb = "封禁"
+		}
+		send.Reply(messageStruct, bot.Text(fmt.Sprintf("已%s用户: %v", verb, target)))
 	}
 }
-
-func (*Ban) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
 
 func (*Ban) IsBanned(qq int64) bool {
 	if qq == base.Config.Admin {

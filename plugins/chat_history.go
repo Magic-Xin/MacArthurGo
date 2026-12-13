@@ -1,16 +1,13 @@
 package plugins
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"time"
 
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/chatai"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
 )
 
 type savedTurn struct {
@@ -19,41 +16,41 @@ type savedTurn struct {
 	Text   string
 }
 
-func (c *ChatAI) Start(ctx context.Context, _ chan<- []byte) {
+func (c *ChatAI) Run(send bot.Session) {
 	if c.historyTTL > 0 {
-		go essentials.DeleteExpired(ctx, "ai_forwards", "created", int64(c.historyTTL/time.Second), 1800)
+		essentials.DeleteExpired(send.Ctx, "ai_forwards", "created", int64(c.historyTTL/time.Second), 1800)
 	}
 }
 
-func conversationRef(m *structs.MessageStruct, seq int64) essentials.MessageRef {
-	peer := m.UserId
-	if m.MessageType == "group" {
-		peer = m.GroupId
+func conversationRef(m *bot.Message, seq int64) essentials.MessageRef {
+	peer := m.UserID
+	if m.Scene == "group" {
+		peer = m.GroupID
 	}
-	return essentials.MessageRef{Self: m.SelfId, Scene: m.MessageType, Peer: peer, Seq: seq}
+	return essentials.MessageRef{Self: m.SelfID, Scene: string(m.Scene), Peer: peer, Seq: seq}
 }
 
 // Only store text from nodes constructed by this process. Never persist
 // remote media credentials, image payloads or sender identities from cards.
-func historySnapshot(nodes []structs.ForwardNode) []byte {
+func historySnapshot(nodes []bot.Node) []byte {
 	var turns []savedTurn
 	if len(nodes) > 100 {
 		return nil
 	}
 	for _, n := range nodes {
-		id, err := strconv.ParseInt(n.Data.Uin, 10, 64)
-		if err != nil || id <= 0 {
+		id := n.UserID
+		if id <= 0 {
 			return nil
 		}
 		var text string
-		for _, s := range n.Data.Content {
+		for _, s := range n.Segments {
 			if s.Type == "text" {
-				v, _ := s.Data["text"].(string)
+				v := s.Text
 				text += v
 			}
 		}
 		if text != "" {
-			turns = append(turns, savedTurn{id, n.Data.Name, text})
+			turns = append(turns, savedTurn{id, n.Name, text})
 		}
 	}
 	if len(turns) == 0 {
@@ -66,7 +63,7 @@ func historySnapshot(nodes []structs.ForwardNode) []byte {
 	return data
 }
 
-func (c *ChatAI) restoreConversation(m *structs.MessageStruct, seq int64) (*chatQuote, error) {
+func (c *ChatAI) restoreConversation(m *bot.Message, seq int64) (*chatQuote, error) {
 	if c.historyTTL <= 0 {
 		return nil, nil
 	}
@@ -81,8 +78,8 @@ func (c *ChatAI) restoreConversation(m *structs.MessageStruct, seq int64) (*chat
 	}
 	quote := &chatQuote{forwarded: true}
 	for _, turn := range turns {
-		content := []cqcode.ArrayMessage{*cqcode.Text(turn.Text)}
-		source := &structs.MessageStruct{UserId: turn.Sender, CleanMessage: content}
+		content := []bot.Segment{bot.Text(turn.Text)}
+		source := &bot.Message{UserID: turn.Sender, Args: content}
 		source.Sender.Nickname = turn.Name
 		quote.sources = append(quote.sources, source)
 		quote.turns = append(quote.turns, chatai.Turn{Role: chatSenderRole(turn.Sender, ref.Self), Content: content})

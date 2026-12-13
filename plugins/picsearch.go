@@ -2,12 +2,11 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/ascii2d"
 	"MacArthurGo/plugins/essentials"
 	"MacArthurGo/plugins/googlelens"
 	"MacArthurGo/plugins/soutubot"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -124,101 +123,62 @@ func registerPicSearch() error {
 	return nil
 }
 
-func (p *PicSearch) Start(ctx context.Context, _ chan<- []byte) {
+func (p *PicSearch) Run(send bot.Session) {
 	cfg := base.Config.Plugins.PicSearch
-	go essentials.DeleteExpired(ctx, "picSearch", "created", cfg.ExpirationTime, cfg.IntervalTime)
+	essentials.DeleteExpired(send.Ctx, "picSearch", "created", cfg.ExpirationTime, cfg.IntervalTime)
 }
 
-func (p *PicSearch) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
-	rawMsg := messageStruct.RawMessage
-
-	if messageStruct.MessageType == "group" {
-		if p.checkArgs(rawMsg, base.Config.Plugins.PicSearch.Args) {
-			send <- p.picSearch(messageStruct, messageStruct.Message, send, false, true, p.checkArgs(rawMsg, []string{"purge"}))
-		}
-	} else if p.allowPrivate {
-		if p.checkArgs(rawMsg, base.Config.Plugins.PicSearch.Args) {
-			send <- p.picSearch(messageStruct, messageStruct.Message, send, false, false, p.checkArgs(rawMsg, []string{"purge"}))
-		} else {
-			words := essentials.SplitArgument(messageStruct.Message)
-			if len(words) == 0 {
-				send <- p.picSearch(messageStruct, messageStruct.Message, send, false, false, p.checkArgs(rawMsg, []string{"purge"}))
-			} else if !strings.HasPrefix(words[0], "/") {
-				send <- p.picSearch(messageStruct, messageStruct.Message, send, false, false, p.checkArgs(rawMsg, []string{"purge"}))
-			}
-		}
-
-	}
-}
-
-func (p *PicSearch) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, send chan<- []byte) {
-	echo := echoMessageStruct.Echo
-	split := strings.Split(echo, "|")
-	if len(split) < 2 {
+func (p *PicSearch) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
+	isGroup := messageStruct.Scene == bot.Group
+	if !isGroup && !p.allowPrivate {
 		return
 	}
-
-	if split[0] == "picSearch" && (echoMessageStruct.Data.Message != nil || echoMessageStruct.Status != "ok") {
-		data := echoMessageStruct.Data
-		msg := data.Message
-		value, ok := essentials.TakeCache(split[1])
-		if !ok {
-			log.Println("Pic search get cache error")
+	if !p.checkArgs(messageStruct.PlainText, base.Config.Plugins.PicSearch.Args) && (isGroup || messageStruct.Command != "") {
+		return
+	}
+	isPurge := p.checkArgs(messageStruct.PlainText, []string{"purge"})
+	msg := messageStruct.Segments
+	for _, s := range msg {
+		if s.Type != bot.ReplyKind {
+			continue
+		}
+		source, err := send.Lookup(messageStruct, s.Seq)
+		if err != nil {
+			send.Reply(messageStruct, bot.Text("搜图失败"))
 			return
 		}
-		originCtx := value.Value
-
-		if echoMessageStruct.Status == "failed" {
-			send <- essentials.SendMsg(&originCtx, "搜图失败", nil, false, false, "")
-			return
-		}
-
-		if len(split) == 3 {
-			send <- p.picSearch(&originCtx, msg, send, true, originCtx.MessageType == "group", split[2] == "purge")
-		} else {
-			send <- p.picSearch(&originCtx, msg, send, true, originCtx.MessageType == "group", false)
-		}
+		msg = source.Segments
+		break
 	}
-}
-
-func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode.ArrayMessage, send chan<- []byte,
-	isEcho bool, isGroup bool, isPurge bool) []byte {
-	if !isGroup && !p.allowPrivate {
-		return nil
-	}
-	if msg == nil {
-		return nil
-	}
-
-	var result [][]cqcode.ArrayMessage
+	var result [][]bot.Segment
 	start := time.Now()
 	for _, c := range msg {
 		switch c.Type {
 		case "image":
-			send <- essentials.SendMsg(messageStruct, "正在搜索中，请稍等", nil, false, false, "")
-			imgURL, ok := c.Data["url"].(string)
-			if !ok || strings.TrimSpace(imgURL) == "" {
-				result = append(result, []cqcode.ArrayMessage{*cqcode.Text("图片地址无效，无法搜图")})
+			send.Send(messageStruct, bot.Text("正在搜索中，请稍等"))
+			imgURL := c.URI
+			if strings.TrimSpace(imgURL) == "" {
+				result = append(result, []bot.Segment{bot.Text("图片地址无效，无法搜图")})
 				continue
 			}
 
-			key := essentials.GetImageKey(imgURL)
+			key := "v2:" + essentials.GetImageKey(imgURL)
 			cachedResult, cached := p.loadCachedResult(key)
 			if cached && !isPurge {
-				result = append(result, []cqcode.ArrayMessage{*cqcode.Text("本次搜图结果来自数据库缓存")})
+				result = append(result, []bot.Segment{bot.Text("本次搜图结果来自数据库缓存")})
 				result = append(result, cachedResult...)
 				if p.soutuBotClient != nil && !hasSoutuBotResult(cachedResult) {
-					soutuBotResult := p.soutuBot(imgURL)
+					soutuBotResult := p.soutuBot(send.Ctx, imgURL)
 					result = append(result, soutuBotResult)
-					if isCacheableSearchResult([][]cqcode.ArrayMessage{soutuBotResult}) {
+					if isCacheableSearchResult([][]bot.Segment{soutuBotResult}) {
 						cachedResult = append(cachedResult, soutuBotResult)
 						p.storeCachedResult(key, cachedResult, true)
 					}
 				}
 				if p.googleLensClient != nil && !hasGoogleLensResult(cachedResult) {
-					googleResult := p.googleLens(imgURL)
+					googleResult := p.googleLens(send.Ctx, imgURL)
 					result = append(result, googleResult)
-					if isCacheableSearchResult([][]cqcode.ArrayMessage{googleResult}) {
+					if isCacheableSearchResult([][]bot.Segment{googleResult}) {
 						cachedResult = append(cachedResult, googleResult)
 						p.storeCachedResult(key, cachedResult, true)
 					}
@@ -226,77 +186,56 @@ func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode
 				continue
 			}
 
-			imageResult := p.searchImage(imgURL)
+			imageResult := p.searchImage(send.Ctx, imgURL)
 			result = append(result, imageResult...)
 			if isCacheableSearchResult(imageResult) {
 				p.storeCachedResult(key, imageResult, cached)
 			}
 
-		case "reply":
-			if isEcho {
-				continue
-			}
-			value := essentials.EchoCache{Value: *messageStruct, Time: time.Now().Unix()}
-			key := fmt.Sprintf("picSearch:%d:%d:%d:%d", messageStruct.SelfId, messageStruct.GroupId, messageStruct.UserId, messageStruct.MessageId)
-			essentials.SetCache(key, value)
-			echo := "picSearch|" + key
-			if isPurge {
-				echo += "|purge"
-			}
-			idStr := c.Data["id"].(string)
-			id, err := strconv.ParseInt(idStr, 10, 64)
-			if err != nil {
-				log.Printf("Failed to convert id to int64: %v", err)
-				continue
-			}
-			return essentials.SendAction("get_msg", structs.GetMsg{Id: id, GroupID: messageStruct.GroupId, UserID: messageStruct.UserId}, echo)
 		}
 	}
 	if len(result) == 0 {
-		return nil
+		return
 	}
-
-	result = append(result, []cqcode.ArrayMessage{*cqcode.Text(fmt.Sprintf("本次搜图总用时: %0.3fs", time.Since(start).Seconds()))})
+	result = append(result, []bot.Segment{bot.Text(fmt.Sprintf("本次搜图总用时: %0.3fs", time.Since(start).Seconds()))})
 	if p.groupForward {
-		var data []structs.ForwardNode
-		botID, botName := essentials.Info.ForwardSender(messageStruct.SelfId)
+		var data []bot.Node
+		botID, botName := essentials.Info.ForwardSender(messageStruct.SelfID)
 		for _, r := range result {
-			data = append(data, *essentials.ConstructForwardNode(botID, botName, r))
+			data = append(data, bot.Node{UserID: botID, Name: botName, Segments: r})
 		}
-		if isGroup {
-			return essentials.SendGroupForward(messageStruct, data, "")
-		}
-		return essentials.SendPrivateForward(messageStruct, data, "")
+		send.Forward(messageStruct, data)
+		return
 	}
 
-	var combined []cqcode.ArrayMessage
+	var combined []bot.Segment
 	for _, item := range result {
 		combined = append(combined, item...)
 	}
-	return essentials.SendMsg(messageStruct, "", combined, false, false, "")
+	send.Send(messageStruct, combined...)
 }
 
-func (p *PicSearch) searchImage(imageURL string) [][]cqcode.ArrayMessage {
-	response := make(chan []cqcode.ArrayMessage, 6)
+func (p *PicSearch) searchImage(ctx context.Context, imageURL string) [][]bot.Segment {
+	response := make(chan []bot.Segment, 6)
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		p.sauceNAO(imageURL, response)
+		p.sauceNAO(ctx, imageURL, response)
 	}()
 	go func() {
 		defer wg.Done()
-		p.ascii2d(imageURL, response)
+		p.ascii2d(ctx, imageURL, response)
 	}()
 	go func() {
 		defer wg.Done()
-		response <- p.soutuBot(imageURL)
+		response <- p.soutuBot(ctx, imageURL)
 	}()
 	if p.googleLensClient != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			response <- p.googleLens(imageURL)
+			response <- p.googleLens(ctx, imageURL)
 		}()
 	}
 	go func() {
@@ -304,14 +243,14 @@ func (p *PicSearch) searchImage(imageURL string) [][]cqcode.ArrayMessage {
 		close(response)
 	}()
 
-	var result [][]cqcode.ArrayMessage
+	var result [][]bot.Segment
 	for item := range response {
 		result = append(result, item)
 	}
 	return result
 }
 
-func (p *PicSearch) loadCachedResult(key string) ([][]cqcode.ArrayMessage, bool) {
+func (p *PicSearch) loadCachedResult(key string) ([][]bot.Segment, bool) {
 	rows, err := essentials.SelectDB("picSearch", "res", "uid", key)
 	if err != nil {
 		log.Printf("Select picSearch cache error: %v", err)
@@ -324,7 +263,7 @@ func (p *PicSearch) loadCachedResult(key string) ([][]cqcode.ArrayMessage, bool)
 	if !ok || encoded == "" {
 		return nil, false
 	}
-	var result [][]cqcode.ArrayMessage
+	var result [][]bot.Segment
 	if err = json.Unmarshal([]byte(encoded), &result); err != nil {
 		log.Printf("Unmarshal cached message error: %v", err)
 		return nil, false
@@ -337,7 +276,7 @@ func (p *PicSearch) loadCachedResult(key string) ([][]cqcode.ArrayMessage, bool)
 	return result, true
 }
 
-func removeLegacyGoogleSearchResults(results [][]cqcode.ArrayMessage) [][]cqcode.ArrayMessage {
+func removeLegacyGoogleSearchResults(results [][]bot.Segment) [][]bot.Segment {
 	filtered := results[:0]
 	for _, item := range results {
 		legacy := false
@@ -345,7 +284,7 @@ func removeLegacyGoogleSearchResults(results [][]cqcode.ArrayMessage) [][]cqcode
 			if segment.Type != "text" {
 				continue
 			}
-			text, _ := segment.Data["text"].(string)
+			text := segment.Text
 			if strings.HasPrefix(text, "Google 搜图") {
 				legacy = true
 				break
@@ -358,7 +297,7 @@ func removeLegacyGoogleSearchResults(results [][]cqcode.ArrayMessage) [][]cqcode
 	return filtered
 }
 
-func removeLegacySoutuBotResults(results [][]cqcode.ArrayMessage) [][]cqcode.ArrayMessage {
+func removeLegacySoutuBotResults(results [][]bot.Segment) [][]bot.Segment {
 	filtered := results[:0]
 	for _, item := range results {
 		legacy := false
@@ -366,7 +305,7 @@ func removeLegacySoutuBotResults(results [][]cqcode.ArrayMessage) [][]cqcode.Arr
 			if segment.Type != "text" {
 				continue
 			}
-			text, _ := segment.Data["text"].(string)
+			text := segment.Text
 			if isLegacySoutuBotResult(text) {
 				legacy = true
 				break
@@ -394,7 +333,7 @@ func isLegacySoutuBotResult(text string) bool {
 	return englishLabels || chineseLabels || missingOnly
 }
 
-func (p *PicSearch) storeCachedResult(key string, result [][]cqcode.ArrayMessage, exists bool) {
+func (p *PicSearch) storeCachedResult(key string, result [][]bot.Segment, exists bool) {
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		log.Printf("Marshal search result error: %v", err)
@@ -414,7 +353,7 @@ func (p *PicSearch) storeCachedResult(key string, result [][]cqcode.ArrayMessage
 	}
 }
 
-func isCacheableSearchResult(result [][]cqcode.ArrayMessage) bool {
+func isCacheableSearchResult(result [][]bot.Segment) bool {
 	if len(result) == 0 {
 		return false
 	}
@@ -423,7 +362,7 @@ func isCacheableSearchResult(result [][]cqcode.ArrayMessage) bool {
 			if segment.Type != "text" {
 				continue
 			}
-			text, _ := segment.Data["text"].(string)
+			text := segment.Text
 			if strings.HasPrefix(text, "ascii2d：") || strings.HasPrefix(text, "SauceNAO：") || strings.HasPrefix(text, "SoutuBot：") || strings.HasPrefix(text, "Google Lens：") {
 				return false
 			}
@@ -432,14 +371,14 @@ func isCacheableSearchResult(result [][]cqcode.ArrayMessage) bool {
 	return true
 }
 
-func (p *PicSearch) sauceNAO(imageURL string, response chan<- []cqcode.ArrayMessage) {
+func (p *PicSearch) sauceNAO(ctx context.Context, imageURL string, response chan<- []bot.Segment) {
 	const api = "https://saucenao.com/search.php"
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	imgData, err := essentials.FetchImageData(ctx, imageURL)
 	if err != nil {
 		log.Printf("SauceNAO image fetch error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：下载待搜索图片失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：下载待搜索图片失败")}
 		return
 	}
 
@@ -448,12 +387,12 @@ func (p *PicSearch) sauceNAO(imageURL string, response chan<- []cqcode.ArrayMess
 	part, err := writer.CreateFormFile("file", "image.jpg")
 	if err != nil {
 		log.Printf("SauceNAO create file field error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：创建请求失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：创建请求失败")}
 		return
 	}
 	if _, err = io.Copy(part, imgData); err != nil {
 		log.Printf("SauceNAO write image data error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：创建请求失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：创建请求失败")}
 		return
 	}
 	fields := map[string]string{
@@ -466,20 +405,20 @@ func (p *PicSearch) sauceNAO(imageURL string, response chan<- []cqcode.ArrayMess
 	for name, value := range fields {
 		if err = writer.WriteField(name, value); err != nil {
 			log.Printf("SauceNAO write field error: %v", err)
-			response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：创建请求失败")}
+			response <- []bot.Segment{bot.Text("SauceNAO：创建请求失败")}
 			return
 		}
 	}
 	if err = writer.Close(); err != nil {
 		log.Printf("SauceNAO close multipart error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：创建请求失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：创建请求失败")}
 		return
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api, body)
 	if err != nil {
 		log.Printf("SauceNAO request error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：创建请求失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：创建请求失败")}
 		return
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
@@ -487,30 +426,30 @@ func (p *PicSearch) sauceNAO(imageURL string, response chan<- []cqcode.ArrayMess
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("SauceNAO response error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：请求失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：请求失败")}
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		log.Printf("SauceNAO returned %s", resp.Status)
-		response <- []cqcode.ArrayMessage{*cqcode.Text(fmt.Sprintf("SauceNAO：服务返回 %s", resp.Status))}
+		response <- []bot.Segment{bot.Text(fmt.Sprintf("SauceNAO：服务返回 %s", resp.Status))}
 		return
 	}
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		log.Printf("SauceNAO read response error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：读取响应失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：读取响应失败")}
 		return
 	}
 	var payload sauceNAOResponse
 	if err = json.Unmarshal(respBody, &payload); err != nil {
 		log.Printf("SauceNAO decode response error: %v", err)
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：解析响应失败")}
+		response <- []bot.Segment{bot.Text("SauceNAO：解析响应失败")}
 		return
 	}
 	if len(payload.Results) == 0 {
-		response <- []cqcode.ArrayMessage{*cqcode.Text("SauceNAO：未找到相似图片")}
+		response <- []bot.Segment{bot.Text("SauceNAO：未找到相似图片")}
 		return
 	}
 	result := payload.Results[0]
@@ -525,9 +464,9 @@ func (p *PicSearch) sauceNAO(imageURL string, response chan<- []cqcode.ArrayMess
 		extURL = result.Data.ExtURLs[0]
 	}
 
-	r := []cqcode.ArrayMessage{*cqcode.Text("SauceNAO\n")}
-	if imageBase64 := p.ThumbnailToBase64(result.Header.Thumbnail); imageBase64 != nil {
-		r = append(r, *cqcode.Image(*imageBase64))
+	r := []bot.Segment{bot.Text("SauceNAO\n")}
+	if imageBase64 := p.ThumbnailToBase64(ctx, result.Header.Thumbnail); imageBase64 != nil {
+		r = append(r, bot.Image(*imageBase64))
 	}
 
 	msg := fmt.Sprintf("\n相似度: %.2f%%\n", similarity)
@@ -550,17 +489,17 @@ func (p *PicSearch) sauceNAO(imageURL string, response chan<- []cqcode.ArrayMess
 		}
 		msg += extURL
 	}
-	r = append(r, *cqcode.Text(msg))
+	r = append(r, bot.Text(msg))
 	response <- r
 }
 
-func (p *PicSearch) ascii2d(imageURL string, response chan<- []cqcode.ArrayMessage) {
+func (p *PicSearch) ascii2d(ctx context.Context, imageURL string, response chan<- []bot.Segment) {
 	if p.ascii2dClient == nil {
-		response <- []cqcode.ArrayMessage{*cqcode.Text("ascii2d：客户端配置无效，请检查绕过服务地址")}
+		response <- []bot.Segment{bot.Text("ascii2d：客户端配置无效，请检查绕过服务地址")}
 		return
 	}
 
-	results, err := p.ascii2dClient.Search(context.Background(), imageURL)
+	results, err := p.ascii2dClient.Search(ctx, imageURL)
 	if err != nil {
 		log.Printf("Ascii2d search warning: %v", err)
 	}
@@ -574,7 +513,7 @@ func (p *PicSearch) ascii2d(imageURL string, response chan<- []cqcode.ArrayMessa
 				message = "ascii2d：无法识别搜索结果页，请查看程序日志"
 			}
 		}
-		response <- []cqcode.ArrayMessage{*cqcode.Text(message)}
+		response <- []bot.Segment{bot.Text(message)}
 		return
 	}
 
@@ -584,10 +523,10 @@ func (p *PicSearch) ascii2d(imageURL string, response chan<- []cqcode.ArrayMessa
 		if label == "" {
 			label = result.Mode
 		}
-		message := []cqcode.ArrayMessage{*cqcode.Text(fmt.Sprintf("ascii2d %s\n", label))}
-		if thumbnail, downloadErr := p.ascii2dClient.DownloadThumbnail(context.Background(), result); downloadErr == nil {
+		message := []bot.Segment{bot.Text(fmt.Sprintf("ascii2d %s\n", label))}
+		if thumbnail, downloadErr := p.ascii2dClient.DownloadThumbnail(ctx, result); downloadErr == nil {
 			encoded := "base64://" + base64.StdEncoding.EncodeToString(thumbnail)
-			message = append(message, *cqcode.Image(encoded))
+			message = append(message, bot.Image(encoded))
 		} else if result.Thumbnail != "" {
 			log.Printf("Ascii2d thumbnail download error: %v", downloadErr)
 		}
@@ -610,53 +549,53 @@ func (p *PicSearch) ascii2d(imageURL string, response chan<- []cqcode.ArrayMessa
 		if authorURL != "" {
 			details = append(details, "作者: "+authorURL)
 		}
-		message = append(message, *cqcode.Text("\n" + strings.Join(details, "\n")))
+		message = append(message, bot.Text("\n"+strings.Join(details, "\n")))
 		response <- message
 	}
 }
 
-func (p *PicSearch) soutuBot(imageURL string) []cqcode.ArrayMessage {
+func (p *PicSearch) soutuBot(ctx context.Context, imageURL string) []bot.Segment {
 	if p.soutuBotClient == nil {
-		return []cqcode.ArrayMessage{*cqcode.Text("SoutuBot：客户端配置无效，请检查 CloudflareBypassForScraping 地址")}
+		return []bot.Segment{bot.Text("SoutuBot：客户端配置无效，请检查 CloudflareBypassForScraping 地址")}
 	}
 
-	imageData, err := essentials.FetchImageData(context.Background(), imageURL)
+	imageData, err := essentials.FetchImageData(ctx, imageURL)
 	if err != nil {
 		log.Printf("SoutuBot image fetch error: %v", err)
-		return []cqcode.ArrayMessage{*cqcode.Text("SoutuBot：下载待搜索图片失败")}
+		return []bot.Segment{bot.Text("SoutuBot：下载待搜索图片失败")}
 	}
-	result, err := p.soutuBotClient.Search(context.Background(), imageData.Bytes())
+	result, err := p.soutuBotClient.Search(ctx, imageData.Bytes())
 	if err != nil {
 		log.Printf("SoutuBot search error: %v", err)
 		message := "SoutuBot：搜索失败，详细原因请查看程序日志"
 		if strings.Contains(err.Error(), "CloudflareBypassForScraping") {
 			message = "SoutuBot：CloudflareBypassForScraping 请求失败，请检查服务、网络或代理"
 		}
-		return []cqcode.ArrayMessage{*cqcode.Text(message)}
+		return []bot.Segment{bot.Text(message)}
 	}
 	if len(result.Data) == 0 {
-		return []cqcode.ArrayMessage{*cqcode.Text("SoutuBot：未找到相似结果")}
+		return []bot.Segment{bot.Text("SoutuBot：未找到相似结果")}
 	}
 
 	matches, maxSimilarity := soutubot.SelectBestMatches(result.Data, p.soutuBotThreshold)
 	if maxSimilarity < p.soutuBotThreshold {
-		return []cqcode.ArrayMessage{*cqcode.Text(fmt.Sprintf("SoutuBot：置信度过低（最高 Similarity %.2f%%，阈值 %.2f%%）", maxSimilarity, p.soutuBotThreshold))}
+		return []bot.Segment{bot.Text(fmt.Sprintf("SoutuBot：置信度过低（最高 Similarity %.2f%%，阈值 %.2f%%）", maxSimilarity, p.soutuBotThreshold))}
 	}
-	return []cqcode.ArrayMessage{*cqcode.Text(soutubot.FormatMatches(matches))}
+	return []bot.Segment{bot.Text(soutubot.FormatMatches(matches))}
 }
 
-func (p *PicSearch) googleLens(imageURL string) []cqcode.ArrayMessage {
-	result, err := p.googleLensClient.Search(context.Background(), imageURL)
+func (p *PicSearch) googleLens(ctx context.Context, imageURL string) []bot.Segment {
+	result, err := p.googleLensClient.Search(ctx, imageURL)
 	if err != nil {
 		log.Printf("Google Lens search error: %v", err)
-		return []cqcode.ArrayMessage{*cqcode.Text("Google Lens：搜索失败，详细原因请查看程序日志")}
+		return []bot.Segment{bot.Text("Google Lens：搜索失败，详细原因请查看程序日志")}
 	}
 
-	message := []cqcode.ArrayMessage{*cqcode.Text("Google Lens\n")}
-	if thumbnail := p.ThumbnailToBase64(result.Thumbnail); thumbnail != nil {
-		message = append(message, *cqcode.Image(*thumbnail))
+	message := []bot.Segment{bot.Text("Google Lens\n")}
+	if thumbnail := p.ThumbnailToBase64(ctx, result.Thumbnail); thumbnail != nil {
+		message = append(message, bot.Image(*thumbnail))
 	} else {
-		message = append(message, *cqcode.Image(result.Thumbnail))
+		message = append(message, bot.Image(result.Thumbnail))
 	}
 	link := result.Link
 	if p.handleBannedHosts {
@@ -667,17 +606,17 @@ func (p *PicSearch) googleLens(imageURL string) []cqcode.ArrayMessage {
 		details = append(details, "「"+result.Title+"」")
 	}
 	details = append(details, link)
-	message = append(message, *cqcode.Text("\n" + strings.Join(details, "\n")))
+	message = append(message, bot.Text("\n"+strings.Join(details, "\n")))
 	return message
 }
 
-func hasSoutuBotResult(results [][]cqcode.ArrayMessage) bool {
+func hasSoutuBotResult(results [][]bot.Segment) bool {
 	for _, item := range results {
 		for _, segment := range item {
 			if segment.Type != "text" {
 				continue
 			}
-			text, _ := segment.Data["text"].(string)
+			text := segment.Text
 			if soutubot.IsFormattedMatches(text) {
 				return true
 			}
@@ -686,13 +625,13 @@ func hasSoutuBotResult(results [][]cqcode.ArrayMessage) bool {
 	return false
 }
 
-func hasGoogleLensResult(results [][]cqcode.ArrayMessage) bool {
+func hasGoogleLensResult(results [][]bot.Segment) bool {
 	for _, item := range results {
 		for _, segment := range item {
 			if segment.Type != "text" {
 				continue
 			}
-			text, _ := segment.Data["text"].(string)
+			text := segment.Text
 			if strings.HasPrefix(text, "Google Lens\n") {
 				return true
 			}
@@ -719,11 +658,11 @@ func (p *PicSearch) HandleBannedHostsArray(str *string) {
 	}
 }
 
-func (p *PicSearch) ThumbnailToBase64(url string) *string {
+func (p *PicSearch) ThumbnailToBase64(ctx context.Context, url string) *string {
 	if strings.TrimSpace(url) == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

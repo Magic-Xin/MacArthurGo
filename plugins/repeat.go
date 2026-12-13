@@ -2,20 +2,23 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
 	"encoding/json"
 	"log"
 	"math/rand"
-	"strconv"
-	"sync"
 )
 
 type Repeat struct {
 	Times             int64
 	Probability       float64
 	CommonProbability float64
-	repeatMap         sync.Map
+	repeatMap         map[int64]repeatState
+}
+
+type repeatState struct {
+	digest string
+	count  int64
 }
 
 func registerRepeat() error {
@@ -32,51 +35,54 @@ func registerRepeat() error {
 	return essentials.Register(plugin)
 }
 
-func (r *Repeat) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
-	if messageStruct.MessageType != "group" || messageStruct.Message == nil ||
-		messageStruct.GroupId == 0 || len(messageStruct.Message) == 0 ||
+func (r *Repeat) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
+	if messageStruct.Scene != "group" || messageStruct.Segments == nil ||
+		messageStruct.GroupID == 0 || len(messageStruct.Segments) == 0 ||
 		messageStruct.Command != "" {
 		return
 	}
 
-	message := messageStruct.Message
+	message := messageStruct.Segments
 
-	if message[0].Type == "text" && message[0].Data["text"].(string) == "[该接龙表情不支持查看，请使用QQ最新版本]" {
+	if message[0].Type == "text" && message[0].Text == "[该接龙表情不支持查看，请使用QQ最新版本]" {
 		return
 	}
 
+	for _, s := range message {
+		if s.Type == bot.AppKind || s.Type == bot.ForwardKind {
+			return
+		}
+	}
 	msg, err := json.Marshal(message)
 	if err != nil {
 		log.Printf("Repeat json marshal error: %v", err)
 		return
 	}
 
-	groupId := strconv.FormatInt(messageStruct.GroupId, 10)
-	md5 := essentials.Md5(msg)
-	cache, ok := r.repeatMap.Load(groupId)
+	if r.repeatMap == nil {
+		r.repeatMap = make(map[int64]repeatState)
+	}
+	group := messageStruct.GroupID
+	digest := essentials.Md5(msg)
+	previous, ok := r.repeatMap[group]
+	state := repeatState{digest: digest, count: 1}
+	if ok && previous.digest == digest {
+		if previous.count >= r.Times && r.getRand(false) {
+			r.repeatMap[group] = state
+			send.Send(messageStruct, message...)
+			return
+		}
+		state.count = previous.count + 1
+	}
+	r.repeatMap[group] = state
 	if !ok {
-		r.repeatMap.Store(groupId, []any{md5, 1})
 		return
 	}
 
-	if cache.([]any)[0].(string) == md5 {
-		if cache.([]any)[1].(int) >= int(r.Times) && r.getRand(false) {
-			r.repeatMap.Store(groupId, []any{md5, 1})
-			send <- essentials.SendMsg(messageStruct, "", message, false, false, "")
-			return
-		} else {
-			r.repeatMap.Store(groupId, []any{md5, cache.([]any)[1].(int) + 1})
-		}
-	} else {
-		r.repeatMap.Store(groupId, []any{md5, 1})
-	}
-
 	if r.getRand(true) {
-		send <- essentials.SendMsg(messageStruct, "", message, false, false, "")
+		send.Send(messageStruct, message...)
 	}
 }
-
-func (*Repeat) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
 
 func (r *Repeat) getRand(common bool) bool {
 	if common {

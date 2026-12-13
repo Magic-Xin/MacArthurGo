@@ -2,7 +2,8 @@ package main
 
 import (
 	"MacArthurGo/base"
-	"MacArthurGo/client"
+	"MacArthurGo/internal/adapter/milky"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins"
 	"MacArthurGo/plugins/essentials"
 	"context"
@@ -52,25 +53,27 @@ func run(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
-	bot := client.New(client.Options{
-		Address:     base.Config.Address,
-		AuthToken:   base.Config.AuthToken,
-		OnConnected: essentials.Info.RequireUpdate,
-	})
-	if err := plugins.RegisterWithUploader(bot); err != nil {
-		stop()
-		return err
-	}
-	essentials.StartPlugins(ctx, bot.Sender())
-	defer func() {
+	if err := plugins.RegisterAll(); err != nil {
 		stop()
 		essentials.StopPlugins()
+		return err
+	}
+	api := milky.New(base.Config.Address, base.Config.AuthToken)
+	dispatch := essentials.StartPlugins(bot.Session{Ctx: ctx, API: api})
+	defer func() {
+		stop()
+		dispatch.Wait()
+		essentials.StopPlugins()
+		log.Println("Shutdown complete")
 	}()
+	events := api.Events(milky.EventOptions{
+		OnConnected:  essentials.Info.RequireUpdate,
+		EventHandler: dispatch.Dispatch,
+	})
 
-	if err := bot.Run(ctx); err != nil {
+	if err := events.Run(ctx); err != nil {
 		return fmt.Errorf("run Milky client: %w", err)
 	}
-	log.Println("Shutdown complete")
 	return nil
 }
 

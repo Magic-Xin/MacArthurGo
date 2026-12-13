@@ -1,11 +1,8 @@
 package test
 
 import (
-	"MacArthurGo/base"
-	botclient "MacArthurGo/client"
-	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/adapter/milky"
+	"MacArthurGo/internal/bot"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,134 +16,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type echoRecorder struct {
-	messages atomic.Int64
-	echoes   atomic.Int64
-	groupID  atomic.Int64
-}
-
-func (r *echoRecorder) ReceiveMessage(*structs.MessageStruct, chan<- []byte) {
-	r.messages.Add(1)
-}
-
-func (r *echoRecorder) ReceiveEcho(message *structs.EchoMessageStruct, send chan<- []byte) {
-	if message.Echo != "groupList" {
-		return
+func TestParseMessage(t *testing.T) {
+	m := bot.Message{Segments: []bot.Segment{bot.Mention(42), bot.Text("  /search   cats  "), bot.Image("https://example.org/a.jpg")}}
+	m.Parse()
+	want := []bot.Segment{bot.Mention(42), bot.Text("cats"), bot.Image("https://example.org/a.jpg")}
+	if m.Command != "/search" || m.Segments[1].Text != "  /search   cats  " || m.PlainText != m.Segments[1].Text {
+		t.Fatal(m)
 	}
-	r.echoes.Add(1)
-	if len(message.DataArray) > 0 {
-		r.groupID.Store(message.DataArray[0].GroupId)
-	}
-	send <- []byte("group-list-received")
-}
-
-func TestCleanMessage_Scenarios(t *testing.T) {
-	tests := []struct {
-		name        string
-		message     []cqcode.ArrayMessage
-		wantCommand string
-		want        []cqcode.ArrayMessage
-	}{
-		{
-			name:        "plain text is preserved",
-			message:     []cqcode.ArrayMessage{{Type: "text", Data: map[string]any{"text": "hello world"}}},
-			wantCommand: "",
-			want:        []cqcode.ArrayMessage{{Type: "text", Data: map[string]any{"text": "hello world"}}},
-		},
-		{
-			name: "leading command is removed from text",
-			message: []cqcode.ArrayMessage{
-				{Type: "at", Data: map[string]any{"qq": "42"}},
-				{Type: "text", Data: map[string]any{"text": "  /search   cats  "}},
-				{Type: "image", Data: map[string]any{"file": "image.jpg"}},
-			},
-			wantCommand: "/search",
-			want: []cqcode.ArrayMessage{
-				{Type: "at", Data: map[string]any{"qq": "42"}},
-				{Type: "text", Data: map[string]any{"text": "cats"}},
-				{Type: "image", Data: map[string]any{"file": "image.jpg"}},
-			},
-		},
-		{
-			name:        "non-string text is preserved",
-			message:     []cqcode.ArrayMessage{{Type: "text", Data: map[string]any{"text": 7}}},
-			wantCommand: "",
-			want:        []cqcode.ArrayMessage{{Type: "text", Data: map[string]any{"text": 7}}},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, command := botclient.CleanMessage(test.message)
-			if command != test.wantCommand {
-				t.Fatalf("command = %q, want %q", command, test.wantCommand)
-			}
-			if diff := cmp.Diff(test.want, got); diff != "" {
-				t.Fatalf("CleanMessage() mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestCleanMessage_DoesNotMutateInput(t *testing.T) {
-	message := []cqcode.ArrayMessage{{Type: "text", Data: map[string]any{"text": "/roll 10"}}}
-	botclient.CleanMessage(message)
-	if got := message[0].Data["text"]; got != "/roll 10" {
-		t.Fatalf("input text mutated to %q", got)
-	}
-}
-
-func TestMessageFactory_ReturnsAfterDispatch(t *testing.T) {
-	done := make(chan error, 1)
-	go func() {
-		done <- botclient.MessageFactory(
-			[]byte(`{"message_type":"private","user_id":42,"message":[{"type":"text","data":{"text":"hello"}}]}`),
-			make(chan []byte, 1),
-		)
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(250 * time.Millisecond):
-		t.Fatal("MessageFactory did not return after plugin dispatch")
-	}
-}
-
-func TestMessageFactory_DebugModeStillDispatchesActionEcho(t *testing.T) {
-	oldConfig := base.Config
-	base.Config = &base.Configuration{Debug: true, Admin: 649362775}
-	t.Cleanup(func() { base.Config = oldConfig })
-
-	recorder := &echoRecorder{}
-	plugin := &essentials.Plugin{
-		Name:    fmt.Sprintf("test-action-echo-%p", recorder),
-		Enabled: true,
-		Handler: recorder,
-	}
-	if err := essentials.Register(plugin); err != nil {
-		t.Fatalf("Register() error = %v", err)
-	}
-
-	send := make(chan []byte, 1)
-	payload := []byte(`{"status":"ok","retcode":0,"data":[{"group_id":790252716,"group_name":"test","member_count":93,"max_member_count":200}],"message":"","wording":"","echo":"groupList","stream":"normal-action"}`)
-	if err := botclient.MessageFactory(payload, send); err != nil {
-		t.Fatalf("MessageFactory() error = %v", err)
-	}
-
-	if got := recorder.messages.Load(); got != 0 {
-		t.Fatalf("action response dispatched as %d user messages, want 0", got)
-	}
-	if got := recorder.echoes.Load(); got != 1 {
-		t.Fatalf("action echoes dispatched = %d, want 1", got)
-	}
-	if got := recorder.groupID.Load(); got != 790252716 {
-		t.Fatalf("decoded group id = %d, want 790252716", got)
-	}
-	if message := receiveWithin(t, send); string(message) != "group-list-received" {
-		t.Fatalf("echo side effect = %q", message)
+	if diff := cmp.Diff(want, m.Args); diff != "" {
+		t.Fatal(diff)
 	}
 }
 
@@ -177,15 +55,12 @@ func TestClient_RunReconnects(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bot := botclient.New(botclient.Options{
-		Address:      server.URL,
-		Workers:      1,
+	bot := milky.New(server.URL, "").Events(milky.EventOptions{
 		OnConnected:  func() { refreshes.Add(1) },
 		ReconnectMin: 5 * time.Millisecond,
 		ReconnectMax: 10 * time.Millisecond,
-		EventHandler: func([]byte, chan<- []byte) error {
+		EventHandler: func(context.Context, *bot.Message) {
 			secondEvent <- struct{}{}
-			return nil
 		},
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -270,27 +145,19 @@ func TestMilkyRoundTrip(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	bot := botclient.New(botclient.Options{Address: server.URL + "/bot/", AuthToken: "secret", Workers: 1, EventHandler: func(b []byte, send chan<- []byte) error {
-		var msg structs.MessageStruct
-		if err := json.Unmarshal(b, &msg); err != nil {
-			return err
+	api := milky.New(server.URL+"/bot/", "secret")
+	events := api.Events(milky.EventOptions{EventHandler: func(ctx context.Context, m *bot.Message) {
+		received <- m.Sender.Card + m.PlainText
+		receipt, err := (bot.Session{Ctx: ctx, API: api}).Reply(m, bot.Mention(m.UserID), bot.Text("ok"))
+		if err != nil {
+			t.Error(err)
 		}
-		if msg.Echo != "" {
-			var receipt structs.EchoMessageStruct
-			if err := json.Unmarshal(b, &receipt); err != nil {
-				return err
-			}
-			received <- fmt.Sprintf("%s:%d", msg.Echo, receipt.Data.MessageId)
-		} else {
-			received <- msg.Sender.Card + msg.RawMessage
-			send <- essentials.SendMsg(&msg, "ok", nil, true, true, "local")
-		}
-		return nil
+		received <- fmt.Sprintf("local:%d", receipt.Seq)
 	}})
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- bot.Run(ctx) }()
+	go func() { done <- events.Run(ctx) }()
 	if got := receiveWithin(t, received); got != "nick/roll 3" {
 		t.Fatalf("message = %s", got)
 	}

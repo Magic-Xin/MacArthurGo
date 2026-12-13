@@ -1,7 +1,7 @@
 package chatai
 
 import (
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -43,18 +43,18 @@ func TestParseGeminiThinking(t *testing.T) {
 		{"explain high", "explain high", ""},
 	} {
 		t.Run(test.text, func(t *testing.T) {
-			message := []cqcode.ArrayMessage{*cqcode.Reply("42"), *cqcode.Text(test.text), *cqcode.Image("keep.png"), *cqcode.Text("high later")}
+			message := []bot.Segment{bot.Reply(42), bot.Text(test.text), bot.Image("keep.png"), bot.Text("high later")}
 			got, level := parseGeminiThinking(message, GeminiProModel)
-			if level != test.level || got[1].Data["text"] != test.want || got[0].Type != "reply" || got[2].Type != "image" || got[3].Data["text"] != "high later" {
+			if level != test.level || got[1].Text != test.want || got[0].Type != "reply" || got[2].Type != "image" || got[3].Text != "high later" {
 				t.Fatalf("parsed = %#v, %q", got, level)
 			}
-			if message[1].Data["text"] != test.text {
+			if message[1].Text != test.text {
 				t.Fatal("parser mutated the cached original message")
 			}
 		})
 	}
-	message := []cqcode.ArrayMessage{*cqcode.Text("high draw")}
-	if got, level := parseGeminiThinking(message, GeminiImageModel); level != "" || got[0].Data["text"] != "high draw" {
+	message := []bot.Segment{bot.Text("high draw")}
+	if got, level := parseGeminiThinking(message, GeminiImageModel); level != "" || got[0].Text != "high draw" {
 		t.Fatalf("image command consumed thinking argument: %#v, %q", got, level)
 	}
 }
@@ -124,13 +124,13 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 			}))
 			defer server.Close()
 			gemini := &Gemini{ApiKey: "test-key", httpOptions: genai.HTTPOptions{BaseURL: server.URL}}
-			message := []cqcode.ArrayMessage{*cqcode.Text(test.prompt)}
+			message := []bot.Segment{bot.Text(test.prompt)}
 			var history []Turn
 			if test.quoted {
-				message = append([]cqcode.ArrayMessage{*cqcode.Reply("42")}, message...)
-				history = []Turn{{Role: RoleUser, Content: []cqcode.ArrayMessage{*cqcode.Text("quoted source")}}}
+				message = append([]bot.Segment{bot.Reply(42)}, message...)
+				history = []Turn{{Role: RoleUser, Content: []bot.Segment{bot.Text("quoted source")}}}
 			}
-			responses := gemini.RequireConversation(message, history, test.model)
+			responses := gemini.RequireConversation(t.Context(), message, history, test.model)
 			prefix := "[" + test.model + "] [" + strings.ToLower(string(test.level)) + "]"
 			want := []string{
 				prefix + " answer:\nFirst answer",
@@ -169,7 +169,7 @@ func TestGeminiFailedRequestIncludesThinkingLevel(t *testing.T) {
 		{"flash low", GeminiFlashModel, "low", genai.ThinkingLevelLow},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			responses, err := gemini.GetResponse([]*genai.Part{{Text: "explain"}}, test.model, test.level)
+			responses, err := gemini.GetResponse(t.Context(), []*genai.Part{{Text: "explain"}}, test.model, test.level)
 			if err == nil || len(responses) != 1 {
 				t.Fatalf("responses = %#v, error = %v", responses, err)
 			}

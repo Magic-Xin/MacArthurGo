@@ -2,9 +2,7 @@ package plugins
 
 import (
 	"MacArthurGo/base"
-	"MacArthurGo/client"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,72 +26,63 @@ func useChatTestConfig(t *testing.T) *base.Configuration {
 func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 	cfg := useChatTestConfig(t)
 	plugin := &ChatAI{FullArgs: []string{"/q"}}
-	send := make(chan []byte, 8)
-	request := func(userID, groupID int64, segments ...cqcode.ArrayMessage) {
-		kind := "private"
+	api := &chatAPI{}
+	request := func(userID, groupID int64, segments ...bot.Segment) {
+		kind := bot.Friend
 		if groupID != 0 {
 			kind = "group"
 		}
-		cleaned, command := client.CleanMessage(segments)
-		plugin.ReceiveMessage(&structs.MessageStruct{MessageType: kind, UserId: userID, GroupId: groupID, MessageId: 1,
-			CleanMessage: cleaned, Command: command}, send)
+		m := &bot.Message{Scene: kind, UserID: userID, GroupID: groupID, Seq: 1, Segments: segments}
+		m.Parse()
+		plugin.ReceiveMessage(m, api.session(t))
 	}
-	question := []cqcode.ArrayMessage{*cqcode.Reply("42"), *cqcode.Text("/q 继续")}
+	question := []bot.Segment{bot.Reply(42), bot.Text("/q 继续")}
 	request(200, 100, question...)
 	request(200, 0, question...)
 	for _, command := range []string{"/chatai on", "/chatai off", "/chatai add 200", "/chatai del 200"} {
-		request(200, 100, *cqcode.Text(command))
-		request(200, 0, *cqcode.Text(command))
+		request(200, 100, bot.Text(command))
+		request(200, 0, bot.Text(command))
 	}
-	request(cfg.Admin, 0, *cqcode.Text("/chatai on"))
-	if len(send) != 0 {
-		t.Fatal("unauthorized request or private group toggle emitted an action")
+	request(cfg.Admin, 0, bot.Text("/chatai on"))
+	if len(api.sent) != 0 || len(api.refs) != 0 {
+		t.Fatal("unauthorized activity")
 	}
 	if _, err := os.Stat(cfg.ConfigPath); !os.IsNotExist(err) {
-		t.Fatalf("unauthorized request wrote config: %v", err)
+		t.Fatal(err)
 	}
 	request(cfg.Admin, 300, question...)
-	if got := readChatTestAction(t, send); got.Action != "get_msg" {
-		t.Fatalf("config admin could not use ChatAI in a disabled group: %#v", got)
+	if len(api.refs) != 1 {
+		t.Fatal("admin denied")
 	}
-	request(cfg.Admin, 100, *cqcode.Text("/chatai on"))
-	readChatTestAction(t, send)
+	request(cfg.Admin, 100, bot.Text("/chatai on"))
 	request(200, 100, question...)
-	lookup := readChatTestAction(t, send)
-	if lookup.Action != "get_msg" {
-		t.Fatalf("whitelisted group did not admit its member: %#v", lookup)
+	if len(api.refs) != 2 || api.refs[1].Peer != 100 {
+		t.Fatal("group member denied")
 	}
-	request(cfg.Admin, 100, *cqcode.Text("/chatai off"))
-	readChatTestAction(t, send)
+	request(cfg.Admin, 100, bot.Text("/chatai off"))
 	request(201, 100, question...)
-	plugin.ReceiveEcho(chatTestMessageEcho(lookup, 200, []cqcode.ArrayMessage{*cqcode.Text("先前的问题")}), send)
-	if len(send) != 0 {
-		t.Fatal("turning off group access still allowed a new or pending request")
+	if len(api.refs) != 2 {
+		t.Fatal("group access remained enabled")
 	}
-	request(cfg.Admin, 0, *cqcode.Text("/chatai add 201"))
-	readChatTestAction(t, send)
+	request(cfg.Admin, 0, bot.Text("/chatai add 201"))
 	request(201, 100, question...)
-	if got := readChatTestAction(t, send); got.Action != "get_msg" {
-		t.Fatalf("whitelisted user could not bypass a disabled group: %#v", got)
+	if len(api.refs) != 3 {
+		t.Fatal("whitelisted user denied")
 	}
 	request(201, 0, question...)
-	limited := readChatTestAction(t, send)
-	if limited.Action != "send_msg" || len(limited.Params.Message) != 2 || limited.Params.Message[0].Type != "reply" || limited.Params.Message[0].Data["id"] != "1" ||
-		!strings.HasPrefix(fmt.Sprint(limited.Params.Message[1].Data["text"]), "已超出个人 RPM") {
-		t.Fatalf("switching to private chat did not report the personal limit: %#v", limited)
+	limited := api.last(t)
+	if len(limited) != 2 || limited[0].Seq != 1 || !strings.HasPrefix(limited[1].Text, "已超出个人 RPM") {
+		t.Fatal(limited)
 	}
-	request(201, 100, *cqcode.Text("/chatai on"))
-	if len(send) != 0 {
-		t.Fatal("whitelist membership granted admin access")
+	before := len(api.sent)
+	request(201, 100, bot.Text("/chatai on"))
+	if len(api.sent) != before {
+		t.Fatal("non-admin changed permissions")
 	}
-	request(cfg.Admin, 100, *cqcode.Text("/chatai del "), *cqcode.At("201"))
-	readChatTestAction(t, send)
-	request(cfg.Admin, 100, *cqcode.Text("/chatai add "), cqcode.ArrayMessage{Type: "at", Data: map[string]any{"qq": float64(1234567890)}})
-	readChatTestAction(t, send)
-	request(cfg.Admin, 0, *cqcode.Text("/chatai add "), *cqcode.At("202"))
-	readChatTestAction(t, send)
-	request(cfg.Admin, 101, *cqcode.Text("/chatai on"))
-	readChatTestAction(t, send)
+	request(cfg.Admin, 100, bot.Text("/chatai del "), bot.Mention(201))
+	request(cfg.Admin, 100, bot.Text("/chatai add "), bot.Mention(1234567890))
+	request(cfg.Admin, 0, bot.Text("/chatai add "), bot.Mention(202))
+	request(cfg.Admin, 101, bot.Text("/chatai on"))
 	if err := base.LoadConfig(cfg.ConfigPath); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +91,8 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 		t.Fatalf("reloaded group and user whitelists = %v and %v", chat.GroupWhitelist, chat.UserWhitelist)
 	}
 	request(1234567890, 0, question...)
-	if got := readChatTestAction(t, send); got.Action != "get_msg" {
-		t.Fatalf("persisted whitelisted user could not use ChatAI in private: %#v", got)
+	if len(api.refs) != 4 || api.refs[3].Scene != bot.Friend {
+		t.Fatal("private access lost")
 	}
 }
 
@@ -142,11 +131,11 @@ func TestChatAIRateLimitsChargeBothBucketsOnlyOnAcceptance(t *testing.T) {
 		{59, 10, 0, 1, 0},
 		{60, 10, 0, 0, 0},
 	} {
-		kind := "group"
+		kind := bot.Group
 		if step.group == 0 {
-			kind = "private"
+			kind = "friend"
 		}
-		message := &structs.MessageStruct{MessageType: kind, UserId: step.user, GroupId: step.group}
+		message := &bot.Message{Scene: kind, UserID: step.user, GroupID: step.group}
 		userWait, groupWait := limits.take(message, start.Add(time.Duration(step.seconds)*time.Second))
 		if userWait != time.Duration(step.userWait)*time.Second || groupWait != time.Duration(step.groupWait)*time.Second {
 			t.Fatalf("at %ds, user %d, group %d: waits %s and %s, want %ds and %ds", step.seconds, step.user, step.group, userWait, groupWait, step.userWait, step.groupWait)
@@ -173,16 +162,15 @@ func TestChatAIGroupRateLimitRepliesToCommand(t *testing.T) {
 					{id: 100, group: true}: start.Add(40*time.Second + groupWait),
 				},
 			}}
-			send := make(chan []byte, 2)
-			plugin.ReceiveMessage(chatTestOrigin(), send)
+			api := &chatAPI{}
+			plugin.ReceiveMessage(chatTestOrigin(), api.session(t))
 			elapsed := time.Since(start)
-			action := readChatTestAction(t, send)
-			if action.Action != "send_msg" || len(action.Params.Message) != 2 || action.Params.Message[0].Type != "reply" ||
-				action.Params.Message[0].Data["id"] != "300" || action.Params.Message[1].Type != "text" || len(send) != 0 {
-				t.Fatalf("expected one direct reply to the rate limited command: %#v", action)
+			parts := api.last(t)
+			if len(api.sent) != 1 || len(parts) != 2 || parts[0].Seq != 300 {
+				t.Fatal(api.sent)
 			}
 			var seconds int
-			text, _ := action.Params.Message[1].Data["text"].(string)
+			text := parts[1].Text
 			_, err := fmt.Sscanf(text, "已超出"+test.scope+" RPM，还需等待 %d 秒。", &seconds)
 			want := max(test.userWait, groupWait)
 			wait := time.Duration(seconds) * time.Second

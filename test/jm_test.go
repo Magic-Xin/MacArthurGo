@@ -1,8 +1,8 @@
 package test
 
 import (
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/internal/jmcomic"
-	"MacArthurGo/structs/cqcode"
 	"context"
 	"image"
 	"image/color"
@@ -38,7 +38,7 @@ func TestJMParseRequest(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			request, err := jmcomic.ParseRequest(test.command, []cqcode.ArrayMessage{*cqcode.Text(test.text)})
+			request, err := jmcomic.ParseRequest(test.command, []bot.Segment{bot.Text(test.text)})
 			if test.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 					t.Fatalf("ParseRequest() error = %v, want substring %q", err, test.wantErr)

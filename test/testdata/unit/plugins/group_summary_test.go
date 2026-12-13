@@ -2,11 +2,10 @@ package plugins
 
 import (
 	"MacArthurGo/base"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"context"
 	"database/sql"
-	"encoding/json"
+
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,105 +15,111 @@ import (
 	"time"
 )
 
-type groupSummaryAction struct {
-	Action string `json:"action"`
-	Echo   string `json:"echo"`
-	Params struct {
-		GroupID    int64                 `json:"group_id"`
-		MessageSeq int64                 `json:"start_message_seq"`
-		Count      int                   `json:"limit"`
-		Message    []cqcode.ArrayMessage `json:"message"`
-		Messages   []structs.ForwardNode `json:"messages"`
-	} `json:"params"`
+type summaryCall struct {
+	cursor   int64
+	parts    []bot.Segment
+	page     chan bot.HistoryPage
+	canceled <-chan struct{}
+}
+type summaryAPI struct {
+	bot.API
+	calls chan summaryCall
 }
 
-func summaryAction(t *testing.T, send <-chan []byte) groupSummaryAction {
-	t.Helper()
+func (a *summaryAPI) Send(ctx context.Context, target bot.Target, parts []bot.Segment) (bot.Receipt, error) {
 	select {
-	case payload := <-send:
-		var action groupSummaryAction
-		if err := json.Unmarshal(payload, &action); err != nil {
-			t.Fatal(err)
-		}
-		return action
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for group summary action")
-		return groupSummaryAction{}
+	case a.calls <- summaryCall{parts: parts}:
+		return bot.Receipt{Seq: 42}, nil
+	case <-ctx.Done():
+		return bot.Receipt{}, ctx.Err()
 	}
 }
-
-func summaryReplyText(action groupSummaryAction) string {
-	for _, segment := range action.Params.Message {
-		if segment.Type == "text" {
-			if text, ok := segment.Data["text"].(string); ok {
-				return text
-			}
+func (a *summaryAPI) GroupHistory(ctx context.Context, group, cursor int64, limit int) (bot.HistoryPage, error) {
+	if group <= 0 || limit != 30 {
+		panic("unexpected history query")
+	}
+	call := summaryCall{cursor: cursor, page: make(chan bot.HistoryPage, 1), canceled: ctx.Done()}
+	select {
+	case a.calls <- call:
+	case <-ctx.Done():
+		return bot.HistoryPage{}, ctx.Err()
+	}
+	select {
+	case page := <-call.page:
+		return page, nil
+	case <-ctx.Done():
+		return bot.HistoryPage{}, ctx.Err()
+	}
+}
+func summaryAction(t *testing.T, send <-chan summaryCall) summaryCall {
+	t.Helper()
+	select {
+	case call := <-send:
+		return call
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout")
+		return summaryCall{}
+	}
+}
+func summaryReplyText(call summaryCall) string {
+	for _, s := range call.parts {
+		if s.Type == bot.TextKind {
+			return s.Text
 		}
 	}
 	return ""
 }
-
-func expectSummaryStarted(t *testing.T, send <-chan []byte) {
-	t.Helper()
-	action := summaryAction(t, send)
-	if action.Action != "send_msg" || len(action.Params.Message) < 2 || action.Params.Message[0].Type != "reply" || action.Params.Message[0].Data["id"] != "321" || !strings.Contains(summaryReplyText(action), "正在读取群聊记录") {
-		t.Fatalf("start reply = %#v", action)
+func expectSummaryStarted(t *testing.T, send <-chan summaryCall) {
+	call := summaryAction(t, send)
+	if len(call.parts) < 2 || call.parts[0].Seq != 321 || !strings.Contains(summaryReplyText(call), "正在读取群聊记录") {
+		t.Fatal(call)
 	}
 }
-
-func summaryForwardContents(t *testing.T, action groupSummaryAction) []cqcode.ArrayMessage {
-	t.Helper()
-	if action.Action != "send_group_forward_msg" || len(action.Params.Messages) != 3 {
-		t.Fatalf("forward action = %#v", action)
+func summaryForwardContents(t *testing.T, call summaryCall) []bot.Segment {
+	if len(call.parts) != 1 || len(call.parts[0].Nodes) != 3 {
+		t.Fatal(call)
 	}
-	contents := make([]cqcode.ArrayMessage, 3)
-	for i := range action.Params.Messages {
-		node := action.Params.Messages[i]
-		if node.Type != "node" || len(node.Data.Content) != 1 {
-			t.Fatalf("forward node %d = %#v", i, node)
+	var result []bot.Segment
+	for _, node := range call.parts[0].Nodes {
+		if len(node.Segments) != 1 || node.UserID != 900 {
+			t.Fatal(node)
 		}
-		contents[i] = node.Data.Content[0]
+		result = append(result, node.Segments[0])
 	}
-	return contents
+	return result
 }
-
-func summaryEvent(groupID, userID int64, content string) *structs.MessageStruct {
-	message := &structs.MessageStruct{MessageType: "group", GroupId: groupID, UserId: userID,
-		Message: []cqcode.ArrayMessage{*cqcode.Text(content)}}
+func summaryEvent(groupID, userID int64, content string) *bot.Message {
+	message := &bot.Message{SelfID: 900, Scene: "group", GroupID: groupID, UserID: userID,
+		Segments: []bot.Segment{bot.Text(content)}}
 	message.Sender.Nickname = "昵称"
 	message.Sender.Card = "群名片"
 	return message
 }
 
-func summaryCommand(groupID, userID int64, arg string) *structs.MessageStruct {
+func summaryCommand(groupID, userID int64, arg string) *bot.Message {
 	message := summaryEvent(groupID, userID, "/sum "+arg)
-	message.MessageId = 321
+	message.Seq = 321
 	message.Command = "/sum"
-	message.CleanMessage = []cqcode.ArrayMessage{*cqcode.Text(arg)}
+	message.Args = []bot.Segment{bot.Text(arg)}
 	return message
 }
 
-func historyMessage(groupID, id, at int64, content string) structs.MessageStruct {
+func historyMessage(groupID, id, at int64, content string) bot.Message {
 	message := *summaryEvent(groupID, 2, content)
-	message.MessageId = id
+	message.Seq = id
 	message.Time = at
 	return message
 }
 
-func replyHistory(t *testing.T, plugin *GroupSummary, action groupSummaryAction, messages []structs.MessageStruct, cursor ...int64) {
-	t.Helper()
-	if action.Action != "get_history_messages" || action.Params.Count != groupSummaryPageSize {
-		t.Fatalf("history request = %#v", action)
+func replyHistory(t *testing.T, call summaryCall, messages []bot.Message, cursor ...int64) {
+	if call.page == nil {
+		t.Fatal("missing history request")
 	}
-	var next *int64
+	page := bot.HistoryPage{Messages: messages}
 	if len(cursor) > 0 {
-		next = &cursor[0]
+		page.Next = &cursor[0]
 	}
-	data, err := json.Marshal(map[string]any{"messages": messages, "next_message_seq": next})
-	if err != nil {
-		t.Fatal(err)
-	}
-	plugin.ReceiveEcho(&structs.EchoMessageStruct{Echo: action.Echo, Status: "ok", RawData: data}, nil)
+	call.page <- page
 }
 
 func newTestGroupSummary(t *testing.T, dir string, clock *atomic.Int64, captured chan<- []summaryMessage) *GroupSummary {
@@ -181,36 +186,37 @@ func TestGroupSummaryTimeWindowAndRoast(t *testing.T) {
 	clock.Store(start.Unix())
 	captured := make(chan []summaryMessage, 2)
 	plugin := newTestGroupSummary(t, t.TempDir(), &clock, captured)
-	send := make(chan []byte, 10)
-	plugin.Start(context.Background(), send)
+	send := make(chan summaryCall, 10)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send}}
+	plugin.Start(session)
 	defer plugin.Stop()
-	plugin.ReceiveMessage(summaryCommand(100, 2, "enable"), send)
+	plugin.ReceiveMessage(summaryCommand(100, 2, "enable"), session)
 	if action := summaryAction(t, send); !strings.Contains(summaryReplyText(action), "仅管理员") {
 		t.Fatalf("non-admin enable = %#v", action)
 	}
-	plugin.ReceiveMessage(summaryCommand(100, 1, "enable"), send)
+	plugin.ReceiveMessage(summaryCommand(100, 1, "enable"), session)
 	if action := summaryAction(t, send); !strings.Contains(summaryReplyText(action), "已开启") {
 		t.Fatalf("admin enable = %#v", action)
 	}
 	select {
 	case action := <-send:
-		t.Fatalf("unexpected automatic action: %s", action)
+		t.Fatalf("unexpected automatic action: %v", action)
 	default:
 	}
-	plugin.ReceiveMessage(summaryCommand(100, 2, "1h"), send)
+	plugin.ReceiveMessage(summaryCommand(100, 2, "1h"), session)
 	expectSummaryStarted(t, send)
 	request := summaryAction(t, send)
 	old := historyMessage(100, 1, start.Add(-time.Hour-time.Second).Unix(), "太早")
 	boundary := historyMessage(100, 2, start.Add(-time.Hour).Unix(), "边界话题")
-	boundary.Message = append(boundary.Message,
-		cqcode.ArrayMessage{Type: "image", Data: map[string]any{"url": "https://example.com/chat.jpg", "file": "image.jpg"}},
-		*cqcode.Text("关键内容"))
+	boundary.Segments = append(boundary.Segments,
+		bot.Segment{Type: "image", URI: "https://example.com/chat.jpg"},
+		bot.Text("关键内容"))
 	inside := historyMessage(100, 3, start.Add(-time.Minute).Unix(), "近期话题")
 	imageOnly := historyMessage(100, 6, start.Add(-2*time.Minute).Unix(), "")
-	imageOnly.Message = []cqcode.ArrayMessage{{Type: "image", Data: map[string]any{"url": "https://example.com/only.png"}}}
+	imageOnly.Segments = []bot.Segment{{Type: "image", URI: "https://example.com/only.png"}}
 	command := historyMessage(100, 4, start.Add(-30*time.Second).Unix(), "/sum 1h")
 	future := historyMessage(100, 5, start.Add(time.Second).Unix(), "未来话题")
-	replyHistory(t, plugin, request, []structs.MessageStruct{old, boundary, imageOnly, inside, command, future})
+	replyHistory(t, request, []bot.Message{old, boundary, imageOnly, inside, command, future})
 	lines := <-captured
 	if len(lines) != 2 || lines[0].ID != 2 || lines[0].Content != "边界话题 关键内容" || lines[1].ID != 3 || lines[1].Content != "近期话题" {
 		t.Fatalf("AI input = %#v", lines)
@@ -220,18 +226,18 @@ func TestGroupSummaryTimeWindowAndRoast(t *testing.T) {
 	if contents[0].Type != "text" {
 		t.Errorf("header type = %q", contents[0].Type)
 	}
-	header := contents[0].Data["text"].(string)
+	header := contents[0].Text
 	if !strings.Contains(header, "2026-09-23 19:00 - 2026-09-23 19:59") || !strings.Contains(header, "共 2 条消息（北京时间 UTC+8）") {
 		t.Errorf("header = %q", header)
 	}
-	if contents[1].Type != "text" || contents[1].Data["text"] != "*话题：测试*" {
+	if contents[1].Type != "text" || contents[1].Text != "*话题：测试*" {
 		t.Errorf("summary = %#v", contents[1])
 	}
-	if contents[2].Type != "text" || contents[2].Data["text"] != "AI 锐评：**大家**讨论得很认真。转头又跑题了！" {
+	if contents[2].Type != "text" || contents[2].Text != "AI 锐评：**大家**讨论得很认真。转头又跑题了！" {
 		t.Errorf("roast = %#v", contents[2])
 	}
 	waitSummaryIdle(t, plugin, 100)
-	plugin.ReceiveMessage(summaryCommand(100, 3, "1h"), send)
+	plugin.ReceiveMessage(summaryCommand(100, 3, "1h"), session)
 	if action := summaryAction(t, send); !strings.Contains(summaryReplyText(action), "每小时") {
 		t.Fatalf("group cooldown = %#v", action)
 	}
@@ -247,18 +253,19 @@ func TestGroupSummaryCountAndCooldownPersistence(t *testing.T) {
 	dir := t.TempDir()
 	captured := make(chan []summaryMessage, 3)
 	plugin := newTestGroupSummary(t, dir, &clock, captured)
-	send := make(chan []byte, 10)
-	plugin.Start(context.Background(), send)
-	plugin.ReceiveMessage(summaryCommand(200, 1, "enable"), send)
+	send := make(chan summaryCall, 10)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send}}
+	plugin.Start(session)
+	plugin.ReceiveMessage(summaryCommand(200, 1, "enable"), session)
 	summaryAction(t, send)
-	plugin.ReceiveMessage(summaryCommand(200, 2, "25"), send)
+	plugin.ReceiveMessage(summaryCommand(200, 2, "25"), session)
 	expectSummaryStarted(t, send)
 	request := summaryAction(t, send)
-	messages := make([]structs.MessageStruct, 30)
+	messages := make([]bot.Message, 30)
 	for i := range messages {
 		messages[i] = historyMessage(200, int64(i+1), start.Add(-time.Duration(30-i)*time.Minute).Unix(), "消息")
 	}
-	replyHistory(t, plugin, request, messages)
+	replyHistory(t, request, messages)
 	lines := <-captured
 	if len(lines) != 25 || lines[0].ID != 6 || lines[24].ID != 30 {
 		t.Fatalf("count selection = %#v", lines)
@@ -273,25 +280,25 @@ func TestGroupSummaryCountAndCooldownPersistence(t *testing.T) {
 	}
 	reopened := newTestGroupSummary(t, dir, &clock, captured)
 	defer reopened.Stop()
-	reopened.Start(context.Background(), send)
-	reopened.ReceiveMessage(summaryCommand(200, 3, "25"), send)
+	reopened.Start(session)
+	reopened.ReceiveMessage(summaryCommand(200, 3, "25"), session)
 	if action := summaryAction(t, send); !strings.Contains(summaryReplyText(action), "每小时") {
 		t.Fatalf("cooldown after restart = %#v", action)
 	}
 	// The configured admin can request an overlapping range immediately.
-	reopened.ReceiveMessage(summaryCommand(200, 1, "25"), send)
+	reopened.ReceiveMessage(summaryCommand(200, 1, "25"), session)
 	expectSummaryStarted(t, send)
 	request = summaryAction(t, send)
-	replyHistory(t, reopened, request, messages)
+	replyHistory(t, request, messages)
 	if lines = <-captured; len(lines) != 25 {
 		t.Fatalf("admin AI input count = %d", len(lines))
 	}
 	summaryAction(t, send)
 	waitSummaryIdle(t, reopened, 200)
 	clock.Store(start.Add(time.Hour).Unix())
-	reopened.ReceiveMessage(summaryCommand(200, 3, "25"), send)
+	reopened.ReceiveMessage(summaryCommand(200, 3, "25"), session)
 	expectSummaryStarted(t, send)
-	if action := summaryAction(t, send); action.Action != "get_history_messages" {
+	if action := summaryAction(t, send); action.page == nil {
 		t.Fatalf("cooldown expiry = %#v", action)
 	}
 }
@@ -305,29 +312,30 @@ func TestGroupSummaryPaginatesCount(t *testing.T) {
 	clock.Store(start.Unix())
 	captured := make(chan []summaryMessage, 1)
 	plugin := newTestGroupSummary(t, t.TempDir(), &clock, captured)
-	send := make(chan []byte, 10)
-	plugin.Start(context.Background(), send)
+	send := make(chan summaryCall, 10)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send}}
+	plugin.Start(session)
 	defer plugin.Stop()
-	plugin.ReceiveMessage(summaryCommand(400, 1, "enable"), send)
+	plugin.ReceiveMessage(summaryCommand(400, 1, "enable"), session)
 	summaryAction(t, send)
-	plugin.ReceiveMessage(summaryCommand(400, 1, "50"), send)
+	plugin.ReceiveMessage(summaryCommand(400, 1, "50"), session)
 	expectSummaryStarted(t, send)
 	first := summaryAction(t, send)
 	// A short page with a cursor can occur after recalls.
-	newest := make([]structs.MessageStruct, 20)
+	newest := make([]bot.Message, 20)
 	for i := range newest {
 		newest[i] = historyMessage(400, int64(i+31), start.Add(-time.Duration(200-i)*time.Second).Unix(), "新消息")
 	}
-	replyHistory(t, plugin, first, newest, 30)
+	replyHistory(t, first, newest, 30)
 	next := summaryAction(t, send)
-	if next.Params.MessageSeq != 30 {
-		t.Fatalf("pagination cursor = %d, want 30", next.Params.MessageSeq)
+	if next.cursor != 30 {
+		t.Fatalf("pagination cursor = %d, want 30", next.cursor)
 	}
-	older := make([]structs.MessageStruct, 30)
+	older := make([]bot.Message, 30)
 	for i := range older {
 		older[i] = historyMessage(400, int64(i+1), start.Add(-time.Duration(300-i)*time.Second).Unix(), "旧消息")
 	}
-	replyHistory(t, plugin, next, older)
+	replyHistory(t, next, older)
 	select {
 	case lines := <-captured:
 		if len(lines) != 50 || lines[0].ID != 1 || lines[49].ID != 50 {
@@ -389,22 +397,28 @@ func TestGroupSummaryDisableCancelsHistory(t *testing.T) {
 	clock.Store(time.Now().Unix())
 	captured := make(chan []summaryMessage, 1)
 	plugin := newTestGroupSummary(t, t.TempDir(), &clock, captured)
-	send := make(chan []byte, 10)
-	plugin.Start(context.Background(), send)
+	send := make(chan summaryCall, 10)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send}}
+	plugin.Start(session)
 	defer plugin.Stop()
-	plugin.ReceiveMessage(summaryCommand(600, 1, "enable"), send)
+	plugin.ReceiveMessage(summaryCommand(600, 1, "enable"), session)
 	summaryAction(t, send)
-	plugin.ReceiveMessage(summaryCommand(600, 1, "1h"), send)
+	plugin.ReceiveMessage(summaryCommand(600, 1, "1h"), session)
 	expectSummaryStarted(t, send)
 	request := summaryAction(t, send)
-	plugin.ReceiveMessage(summaryCommand(600, 1, "disable"), send)
+	plugin.ReceiveMessage(summaryCommand(600, 1, "disable"), session)
 	summaryAction(t, send)
-	replyHistory(t, plugin, request, []structs.MessageStruct{historyMessage(600, 1, clock.Load(), "too late")})
+	select {
+	case <-request.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("history request not canceled")
+	}
+	plugin.jobs.Wait()
 	select {
 	case <-captured:
 		t.Fatal("disabled group reached AI")
 	case action := <-send:
-		t.Fatalf("disabled group sent action: %s", action)
+		t.Fatalf("disabled group sent action: %v", action)
 	default:
 	}
 }
@@ -436,16 +450,16 @@ func TestSimplifySummaryMarkdown(t *testing.T) {
 }
 
 func TestGroupSummaryPlainTextIgnoresNonText(t *testing.T) {
-	segments := []cqcode.ArrayMessage{
-		*cqcode.Text("先看这张"),
-		{Type: "image", Data: map[string]any{"url": "https://example.com/a.jpg", "file": "local.jpg"}},
-		{Type: "face", Data: map[string]any{"id": "1"}},
-		{Type: "image", Data: map[string]any{"url": "https://example.com/emoji.gif", "emoji_id": "emoji"}},
-		{Type: "video", Data: map[string]any{"url": "https://example.com/video.mp4"}},
-		{Type: "file", Data: map[string]any{"url": "https://example.com/file.pdf"}},
-		{Type: "record", Data: map[string]any{"url": "https://example.com/voice.amr"}},
-		{Type: "image", Data: map[string]any{"url": "/local/path", "file": "https://example.com/b.png"}},
-		{Type: "image", Data: map[string]any{"file": "base64://not-a-link"}},
+	segments := []bot.Segment{
+		bot.Text("先看这张"),
+		{Type: "image", URI: "https://example.com/a.jpg"},
+		{Type: "face", URI: "1"},
+		{Type: "image", URI: "https://example.com/emoji.gif"},
+		{Type: "video", URI: "https://example.com/video.mp4"},
+		{Type: "file", URI: "https://example.com/file.pdf"},
+		{Type: "record", URI: "https://example.com/voice.amr"},
+		{Type: "image", URI: "/local/path"},
+		{Type: "image", URI: "base64://not-a-link"},
 	}
 	want := "先看这张"
 	if got := summaryPlainText(segments); got != want {
@@ -453,17 +467,5 @@ func TestGroupSummaryPlainTextIgnoresNonText(t *testing.T) {
 	}
 	if got := summaryPlainText(segments[1:2]); got != "" {
 		t.Fatalf("image-only content = %q", got)
-	}
-}
-
-func TestGroupSummaryStringHistoryIgnoresImages(t *testing.T) {
-	messages, err := decodeSummaryHistoryMessages([]json.RawMessage{
-		json.RawMessage(`{"message_id":1,"time":1,"message":"文字[CQ:image,file=test.jpg,url=https://example.com/c.jpg][CQ:video,file=clip.mp4]后续"}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := summaryPlainText(messages[0].Message); got != "文字 后续" {
-		t.Fatalf("chat content = %q", got)
 	}
 }

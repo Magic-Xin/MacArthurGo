@@ -1,21 +1,17 @@
 package essentials
 
 import (
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	urlpkg "net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -27,85 +23,8 @@ var HTTPClient = &http.Client{
 	Timeout:   60 * time.Second,
 }
 
-func SendAction(action string, params any, echo string) []byte {
-	if action == "" {
-		return nil
-	}
-
-	act := structs.Action{Action: action, Params: params, Echo: echo}
-	jsonMsg, _ := json.Marshal(act)
-
-	return jsonMsg
-}
-
-func SendMsg(messageStruct *structs.MessageStruct, message string, messageArray []cqcode.ArrayMessage, at bool, reply bool, echo string) []byte {
-	if (message == "" && messageArray == nil) || messageStruct == nil {
-		return nil
-	}
-
-	arrayMessage := []cqcode.ArrayMessage{{Type: "text", Data: map[string]any{"text": message}}}
-	if messageArray != nil {
-		arrayMessage = append(arrayMessage, messageArray...)
-	}
-
-	if at && messageStruct.MessageType == "group" {
-		uid := strconv.FormatInt(messageStruct.UserId, 10)
-		arrayMessage = append([]cqcode.ArrayMessage{*cqcode.At(uid)}, arrayMessage...)
-	}
-	if reply {
-		msgId := strconv.FormatInt(messageStruct.MessageId, 10)
-		arrayMessage = append([]cqcode.ArrayMessage{*cqcode.Reply(msgId)}, arrayMessage...)
-	}
-
-	return constructMessage(messageStruct, arrayMessage, echo)
-}
-
-func SendPoke(messageStruct *structs.MessageStruct, uid int64) []byte {
-	switch messageStruct.MessageType {
-	case "group":
-		return SendAction("group_poke",
-			struct {
-				GroupId int64 `json:"group_id"`
-				UserId  int64 `json:"user_id"`
-			}{GroupId: messageStruct.GroupId, UserId: uid}, "")
-	case "private":
-		return SendAction("friend_poke",
-			struct {
-				UserId int64 `json:"user_id"`
-			}{UserId: uid}, "")
-	}
-	return nil
-}
-
-func SendPrivateForward(messageStruct *structs.MessageStruct, data []structs.ForwardNode, echo string) []byte {
-	params := structs.PrivateForward{
-		UserId:   messageStruct.UserId,
-		Messages: data,
-	}
-
-	return SendAction("send_private_forward_msg", params, echo)
-}
-
-func SendGroupForward(messageStruct *structs.MessageStruct, data []structs.ForwardNode, echo string) []byte {
-	params := structs.GroupForward{
-		GroupId:  messageStruct.GroupId,
-		Messages: data,
-	}
-
-	return SendAction("send_group_forward_msg", params, echo)
-}
-
-func ConstructForwardNode(uin string, name string, data []cqcode.ArrayMessage) *structs.ForwardNode {
-	node := structs.NewForwardNode()
-	node.Data.Uin = uin
-	node.Data.Name = name
-	node.Data.Content = data
-
-	return node
-}
-
 func CheckArgumentArray(command string, args []string) bool {
-	if args == nil {
+	if command == "" || args == nil {
 		return false
 	}
 
@@ -118,7 +37,7 @@ func CheckArgumentArray(command string, args []string) bool {
 }
 
 func CheckArgumentMap(command string, argsMap map[string]string) (string, bool) {
-	if argsMap == nil {
+	if command == "" || argsMap == nil {
 		return "", false
 	}
 
@@ -130,12 +49,10 @@ func CheckArgumentMap(command string, argsMap map[string]string) (string, bool) 
 	return "", false
 }
 
-func SplitArgument(message []cqcode.ArrayMessage) (res []string) {
+func SplitArgument(message []bot.Segment) (res []string) {
 	for _, msg := range message {
 		if msg.Type == "text" {
-			if text, ok := msg.Data["text"].(string); ok {
-				res = append(res, strings.Fields(text)...)
-			}
+			res = append(res, strings.Fields(msg.Text)...)
 		}
 	}
 	return res
@@ -158,15 +75,6 @@ func GetImageKey(imageURL string) string {
 		}
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(canonicalURL)))
-}
-
-func GetImageData(url string) *bytes.Buffer {
-	imageData, err := FetchImageData(context.Background(), url)
-	if err != nil {
-		log.Printf("Image fetch error: %v", err)
-		return &bytes.Buffer{}
-	}
-	return imageData
 }
 
 func FetchImageData(ctx context.Context, imageURL string) (*bytes.Buffer, error) {
@@ -203,19 +111,8 @@ func FetchImageData(ctx context.Context, imageURL string) (*bytes.Buffer, error)
 	return &imageData, nil
 }
 
-func ImageToBase64(url string) *string {
-	imageData, err := FetchImageData(context.Background(), url)
-	if err != nil {
-		log.Printf("Image base64 fetch error: %v", err)
-		return nil
-	}
-	imageBase64 := "base64://" + base64.StdEncoding.EncodeToString(imageData.Bytes())
-
-	return &imageBase64
-}
-
-func GetOriginUrl(url string) *string {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func GetOriginUrl(parent context.Context, url string) *string {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -235,24 +132,6 @@ func GetOriginUrl(url string) *string {
 
 func Md5(origin []byte) string {
 	return fmt.Sprintf("%x", md5.Sum(origin))
-}
-
-func constructMessage(messageStruct *structs.MessageStruct, message []cqcode.ArrayMessage, echo string) []byte {
-	if messageStruct.MessageType == "" {
-		return nil
-	}
-
-	var act structs.Action
-	msg := structs.Message{
-		MessageType: messageStruct.MessageType,
-		UserId:      messageStruct.UserId,
-		GroupId:     messageStruct.GroupId,
-		Message:     message,
-	}
-	act = structs.Action{Action: "send_msg", Params: msg, Echo: echo}
-
-	jsonMsg, _ := json.Marshal(act)
-	return jsonMsg
 }
 
 func RemoveMarkdown(input string) string {

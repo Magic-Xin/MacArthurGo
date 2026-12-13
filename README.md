@@ -14,18 +14,23 @@ Use the Go toolchain specified in `go.mod` with CGO enabled and a C/C++ compiler
 ## Migration notes
 
 - V2 handles group and friend messages. Temporary chats and self messages are ignored. Music has been removed.
+- Corpus rules keep `reply` as literal text. Convert embedded CQ codes to the new `segments` array. For example, a rule can use `"segments": [{"type":"text","text":"Hello"},{"type":"image","uri":"https://example.org/hello.png"}]`. Both `friend` and the old `private` scene name select friend messages.
+- Use `/bili_login` from the administrator's private chat. Login QR links are never posted to a group.
 - AI follow-ups to merged forwards use local SQLite records in `cache.db`. A confirmed send stores the text, names and sender IDs of AI conversation nodes, excluding media segments. Lookups require the same bot, chat type, peer and message sequence, plus a bot-authored forward. Pre-migration forwards have no local history. The default `plugins.chatAI.historyHours` is 24. Set it to 0 to disable recording and lookup. Expired entries are excluded immediately and cleaned periodically while history is enabled.
 - Group summaries page through Milky history on demand using `next_message_seq`, up to 30 messages per request. Available history depends on the server.
 - JM uploads use `file://`. Both processes must be able to read the same files. Set `plugins.jm.dataDir` to the bot's directory and `plugins.jm.serverDataDir` to the absolute path of that directory as seen by Yogurt. Leave the latter empty when both paths are identical. Use a dedicated shared directory.
 
 ## Architecture and tests
 
-`internal/adapter/milky` owns wire types and HTTP methods. The WebSocket client reconnects with bounded exponential backoff and refreshes account and contact data after each connection. HTTP results have a dedicated queue and worker. During migration, `client/milky.go` translates the existing plugin message and callback types locally. A lost send receipt never triggers automatic resend.
+`internal/bot` defines messages, typed segments, references, receipts and the API used by plugins. `internal/adapter/milky` handles WebSocket events and HTTP calls. Plugins receive a parsed message and a session. They call `Send`, `Reply`, `Forward` or `Lookup` directly. A lost receipt never triggers automatic resend.
 
-The test runner includes integration tests in `test/` and overlays package tests from `test/testdata/unit/`. The Milky tests use local mock servers.
+The WebSocket reconnects with bounded exponential backoff. Each connection refreshes account and contact data. A failed refresh is retried after one minute. Each enabled plugin processes its own bounded queue in order. Command-only plugins skip unrelated messages. A full queue applies backpressure to the event stream. Shutdown cancels network requests and waits for workers before closing the database.
+
+The test runner includes integration tests in `test/` and overlays package tests from `test/testdata/unit/`. The Milky tests use local mock servers. The lifecycle test starts the bot in a temporary directory, exercises the startup requests, banned-user filtering, private help and group image lookup, then interrupts the process and checks for a clean exit.
 
 ```sh
 go build ./...
+go vet ./...
 go run ./test/runner -count=1
 go run ./test/runner -race -count=1
 ```
@@ -35,7 +40,7 @@ go run ./test/runner -race -count=1
   - Help
   - Info
   - Database (sqlite3)
-  - Update (dev version only)
+  - Update notifications (optional)
 - Chat AI
   - ChatGPT
   - Alibaba QianWen

@@ -2,9 +2,8 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -56,6 +55,7 @@ type staticsStore struct {
 	mu         sync.RWMutex
 	flushMu    sync.Mutex
 	flushOnce  sync.Once
+	flushWG    sync.WaitGroup
 }
 
 type Statics struct {
@@ -98,14 +98,15 @@ func registerStatics() error {
 	return essentials.Register(plugin)
 }
 
-func (s *Statics) Start(ctx context.Context, _ chan<- []byte) {
+func (s *Statics) Start(send bot.Session) {
 	if s.store != nil {
-		s.store.startAutoFlush(ctx)
+		s.store.startAutoFlush(send.Ctx)
 	}
 }
 
 func (s *Statics) Stop() error {
 	if s.store != nil {
+		s.store.flushWG.Wait()
 		s.store.flushDirtyDates()
 	}
 	s.tokenizerMu.Lock()
@@ -117,13 +118,13 @@ func (s *Statics) Stop() error {
 	return nil
 }
 
-func (s *Statics) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
-	if messageStruct == nil || messageStruct.MessageType != "group" || messageStruct.GroupId == 0 {
+func (s *Statics) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
+	if messageStruct == nil || messageStruct.Scene != "group" || messageStruct.GroupID == 0 {
 		return
 	}
 	if s.store == nil || s.tokenizer == nil {
 		if messageStruct.Command != "" {
-			send <- essentials.SendMsg(messageStruct, "群聊统计模块尚未完成初始化", nil, false, true, "")
+			send.Reply(messageStruct, bot.Text("群聊统计模块尚未完成初始化"))
 		}
 		return
 	}
@@ -144,9 +145,7 @@ func (s *Statics) ReceiveMessage(messageStruct *structs.MessageStruct, send chan
 	}
 }
 
-func (s *Statics) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
-
-func (s *Statics) recordMessage(messageStruct *structs.MessageStruct) {
+func (s *Statics) recordMessage(messageStruct *bot.Message) {
 	if s.store == nil {
 		return
 	}
@@ -154,66 +153,66 @@ func (s *Statics) recordMessage(messageStruct *structs.MessageStruct) {
 	msgTime := time.Unix(messageStruct.Time, 0)
 	dateKey := msgTime.Format(staticsDateLayout)
 	hour := msgTime.Hour()
-	s.store.incrementMessage(dateKey, messageStruct.GroupId, hour)
+	s.store.incrementMessage(dateKey, messageStruct.GroupID, hour)
 
 	plain := s.collectPlainText(messageStruct)
 	wordFreq := s.segmentWords(plain)
 	if len(wordFreq) > 0 {
-		s.store.addWordCounts(dateKey, messageStruct.GroupId, wordFreq)
+		s.store.addWordCounts(dateKey, messageStruct.GroupID, wordFreq)
 	}
 }
 
-func (s *Statics) respondWithChart(messageStruct *structs.MessageStruct, label string, send chan<- []byte) {
+func (s *Statics) respondWithChart(messageStruct *bot.Message, label string, send bot.Session) {
 	dateKey := resolveDateKey(label)
-	counts := s.store.getHourly(dateKey, messageStruct.GroupId)
+	counts := s.store.getHourly(dateKey, messageStruct.GroupID)
 	var total int64
 	for _, c := range counts {
 		total += c
 	}
 	if total == 0 {
 		simple := fmt.Sprintf("%s暂无发言数据", describeDay(label))
-		send <- essentials.SendMsg(messageStruct, simple, nil, false, true, "")
+		send.Reply(messageStruct, bot.Text(simple))
 		return
 	}
 
 	img, err := s.renderLineChart(dateKey, counts)
 	if err != nil {
 		log.Printf("statics chart render error: %v", err)
-		send <- essentials.SendMsg(messageStruct, "生成折线图失败，请稍后再试", nil, false, true, "")
+		send.Reply(messageStruct, bot.Text("生成折线图失败，请稍后再试"))
 		return
 	}
 
 	msg := fmt.Sprintf("%s发言折线图（%s），总计 %d 条", describeDay(label), dateKey, total)
 	arr := buildImageArray(img)
-	send <- essentials.SendMsg(messageStruct, msg, arr, false, true, "")
+	send.Reply(messageStruct, append([]bot.Segment{bot.Text(msg)}, arr...)...)
 }
 
-func (s *Statics) respondWithWordCloud(messageStruct *structs.MessageStruct, label string, send chan<- []byte) {
+func (s *Statics) respondWithWordCloud(messageStruct *bot.Message, label string, send bot.Session) {
 	dateKey := resolveDateKey(label)
-	freq := s.store.getWordFreq(dateKey, messageStruct.GroupId)
+	freq := s.store.getWordFreq(dateKey, messageStruct.GroupID)
 	if len(freq) == 0 {
-		send <- essentials.SendMsg(messageStruct, fmt.Sprintf("%s暂无词频数据", describeDay(label)), nil, false, true, "")
+		send.Reply(messageStruct, bot.Text(fmt.Sprintf("%s暂无词频数据", describeDay(label))))
 		return
 	}
 
 	img, err := s.renderWordCloud(freq)
 	if err != nil {
 		log.Printf("statics wordcloud render error: %v", err)
-		send <- essentials.SendMsg(messageStruct, err.Error(), nil, false, true, "")
+		send.Reply(messageStruct, bot.Text(err.Error()))
 		return
 	}
 
 	msg := fmt.Sprintf("%s词云（%s）", describeDay(label), dateKey)
 	arr := buildImageArray(img)
-	send <- essentials.SendMsg(messageStruct, msg, arr, false, true, "")
+	send.Reply(messageStruct, append([]bot.Segment{bot.Text(msg)}, arr...)...)
 }
 
-func (s *Statics) collectPlainText(messageStruct *structs.MessageStruct) string {
-	var segments []cqcode.ArrayMessage
-	if len(messageStruct.CleanMessage) > 0 {
-		segments = messageStruct.CleanMessage
+func (s *Statics) collectPlainText(messageStruct *bot.Message) string {
+	var segments []bot.Segment
+	if len(messageStruct.Args) > 0 {
+		segments = messageStruct.Args
 	} else {
-		segments = messageStruct.Message
+		segments = messageStruct.Segments
 	}
 	if len(segments) == 0 {
 		return ""
@@ -223,7 +222,7 @@ func (s *Statics) collectPlainText(messageStruct *structs.MessageStruct) string 
 		if seg.Type != "text" {
 			continue
 		}
-		if text, ok := seg.Data["text"].(string); ok && text != "" {
+		if text := seg.Text; text != "" {
 			builder.WriteString(text)
 			builder.WriteRune(' ')
 		}
@@ -556,7 +555,9 @@ func (s *staticsStore) loadRecent() error {
 
 func (s *staticsStore) startAutoFlush(ctx context.Context) {
 	s.flushOnce.Do(func() {
+		s.flushWG.Add(1)
 		go func() {
+			defer s.flushWG.Done()
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -750,7 +751,7 @@ func buildStopWords(custom []string) map[string]struct{} {
 	return set
 }
 
-func buildImageArray(img []byte) []cqcode.ArrayMessage {
+func buildImageArray(img []byte) []bot.Segment {
 	encoded := "base64://" + base64.StdEncoding.EncodeToString(img)
-	return []cqcode.ArrayMessage{*cqcode.Image(encoded)}
+	return []bot.Segment{bot.Image(encoded)}
 }

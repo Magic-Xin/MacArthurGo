@@ -3,6 +3,7 @@ package chatai
 import (
 	"MacArthurGo/plugins/essentials"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,11 +98,7 @@ type Results struct {
 	} `json:"usage"`
 }
 
-func (c *Github) RequireAnswer(str string, model string) []string {
-	return c.RequireConversation([]TextMessage{{Role: RoleUser, Content: str}}, model)
-}
-
-func (c *Github) RequireConversation(conversation []TextMessage, model string) []string {
+func (c *Github) RequireConversation(ctx context.Context, conversation []TextMessage, model string) []string {
 	const api = "https://models.inference.ai.azure.com/chat/completions"
 
 	var res []string
@@ -117,7 +114,7 @@ func (c *Github) RequireConversation(conversation []TextMessage, model string) [
 		return []string{fmt.Sprintf("Marshal request error: %v", err)}
 	}
 
-	req, err := http.NewRequest(http.MethodPost, api, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api, bytes.NewReader(payload))
 	if err != nil {
 		res = append(res, fmt.Sprintf("NewRequest error: %v", err))
 		return res
