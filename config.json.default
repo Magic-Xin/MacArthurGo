@@ -1,9 +1,9 @@
 {
   "debug": false,
-  "address": "ws://example.com:8080",
+  "address": "http://127.0.0.1:3000",
   "authToken": "",
   "admin": 0,
-  "updateUrl": "https://github.com/Magic-Xin/MacArthurGo/releases/download/Prerelease-dev/",
+  "updateUrl": "",
   "updateInterval": 86400,
   "bannedList": [],
   "plugins": {
@@ -19,7 +19,7 @@
         },
         {
           "regexp": "^g$",
-          "reply": "reply group",
+          "segments": [{"type": "text", "text": "reply group"}],
           "scene": "group"
         },
         {
@@ -27,13 +27,13 @@
           "reply": "reply private",
           "isReply": true,
           "isAt": false,
-          "scene": "private"
+          "scene": "friend"
         }
       ]
     },
     "originPic": {
       "enable": false,
-        "args": ["/origin", "/o", "/原图", "/原"]
+      "args": ["/origin", "/o", "/原图", "/原"]
     },
     "repeat": {
       "enable": false,
@@ -56,20 +56,18 @@
       "enable": false,
       "args": ["/roll", "/r"]
     },
-    "music": {
-      "enable": false
-    },
     "jm": {
       "enable": false,
       "pdfPassword": "",
       "dataDir": "data/jm",
+      "serverDataDir": "",
       "timeoutSeconds": 25,
       "retryTimes": 1,
       "imageWorkers": 8,
       "chapterWorkers": 2,
       "maxConcurrentJobs": 2
     },
-    "picSearch":{
+    "picSearch": {
       "enable": false,
       "args": ["/search", "/s"],
       "groupForward": true,
@@ -123,6 +121,7 @@
       "dataDir": "data/group_summary"
     },
     "chatAI": {
+      "historyHours": 24,
       "enable": false,
       "groupWhitelist": [],
       "userWhitelist": [],

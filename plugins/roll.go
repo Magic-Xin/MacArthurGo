@@ -2,8 +2,8 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
 	"fmt"
 	"math/rand"
 	"strconv"
@@ -13,7 +13,7 @@ import (
 type Roll struct{}
 
 func registerRoll() error {
-	plugin := &essentials.Plugin{
+	plugin := &essentials.Plugin{CommandsOnly: true,
 		Name:    "随机",
 		Enabled: base.Config.Plugins.Roll.Enable,
 		Args:    base.Config.Plugins.Roll.Args,
@@ -22,12 +22,12 @@ func registerRoll() error {
 	return essentials.Register(plugin)
 }
 
-func (r *Roll) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
+func (r *Roll) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 	if !essentials.CheckArgumentArray(messageStruct.Command, base.Config.Plugins.Roll.Args) {
 		return
 	}
 
-	words := essentials.SplitArgument(messageStruct.Message)
+	words := essentials.SplitArgument(messageStruct.Segments)
 	var result string
 	if len(words) == 1 {
 		result = r.getRoll(-1)
@@ -43,11 +43,9 @@ func (r *Roll) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- 
 	}
 
 	if result != "" {
-		send <- essentials.SendMsg(messageStruct, result, nil, false, true, "")
+		send.Reply(messageStruct, bot.Text(result))
 	}
 }
-
-func (*Roll) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
 
 func (*Roll) getRoll(n int) string {
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))

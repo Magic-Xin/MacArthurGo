@@ -23,7 +23,6 @@ func RegisterAll() error {
 		{name: "dailyWaifu", fn: registerDailyWaifu},
 		{name: "groupSummary", fn: registerGroupSummary},
 		{name: "jm", fn: registerJM},
-		{name: "music", fn: registerMusic},
 		{name: "originPic", fn: registerOriginPic},
 		{name: "picSearch", fn: registerPicSearch},
 		{name: "poke", fn: registerPoke},

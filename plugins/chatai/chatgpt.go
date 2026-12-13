@@ -16,11 +16,7 @@ type ChatGPT struct {
 	ApiKey  string
 }
 
-func (c *ChatGPT) RequireAnswer(str string) []string {
-	return c.RequireConversation([]TextMessage{{Role: RoleUser, Content: str}})
-}
-
-func (c *ChatGPT) RequireConversation(conversation []TextMessage) []string {
+func (c *ChatGPT) RequireConversation(ctx context.Context, conversation []TextMessage) []string {
 	var res []string
 	config := openai.DefaultConfig(c.ApiKey)
 	config.HTTPClient = essentials.HTTPClient
@@ -30,7 +26,7 @@ func (c *ChatGPT) RequireConversation(conversation []TextMessage) []string {
 		messages = append(messages, openai.ChatCompletionMessage{Role: string(message.Role), Content: message.Content})
 	}
 	resp, err := client.CreateChatCompletion(
-		context.Background(),
+		ctx,
 		openai.ChatCompletionRequest{
 			Model:    c.Model,
 			Messages: messages,

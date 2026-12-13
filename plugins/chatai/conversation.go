@@ -1,7 +1,7 @@
 package chatai
 
 import (
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"regexp"
 	"strings"
 )
@@ -17,7 +17,7 @@ const (
 // and provider serialization. Display names and answer headings never set roles.
 type Turn struct {
 	Role    Role
-	Content []cqcode.ArrayMessage
+	Content []bot.Segment
 }
 
 type TextMessage struct {
@@ -41,15 +41,8 @@ func PrepareTurn(turn Turn) Turn {
 		if segment.Type != "text" && segment.Type != "image" {
 			continue
 		}
-		data := make(map[string]any, len(segment.Data))
-		for key, value := range segment.Data {
-			data[key] = value
-		}
 		if segment.Type == "text" {
-			text, ok := data["text"].(string)
-			if !ok {
-				continue
-			}
+			text := segment.Text
 			if leading && result.Role == RoleAssistant {
 				cleaned := answerHeading.ReplaceAllString(text, "")
 				if cleaned == text {
@@ -60,15 +53,15 @@ func PrepareTurn(turn Turn) Turn {
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
-			data["text"] = text
+			segment.Text = text
 		}
 		leading = false
-		result.Content = append(result.Content, cqcode.ArrayMessage{Type: segment.Type, Data: data})
+		result.Content = append(result.Content, segment)
 	}
 	return result
 }
 
-func Conversation(history []Turn, current []cqcode.ArrayMessage) []Turn {
+func Conversation(history []Turn, current []bot.Segment) []Turn {
 	turns := make([]Turn, 0, len(history)+1)
 	for _, turn := range history {
 		turn = PrepareTurn(turn)
@@ -85,7 +78,7 @@ func TextMessages(turns []Turn) []TextMessage {
 		var text strings.Builder
 		for _, segment := range turn.Content {
 			if segment.Type == "text" {
-				value, _ := segment.Data["text"].(string)
+				value := segment.Text
 				text.WriteString(value)
 			}
 		}

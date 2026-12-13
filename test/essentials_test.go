@@ -2,11 +2,9 @@ package test
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,7 +20,7 @@ type concurrencyHandler struct {
 	maximum atomic.Int64
 }
 
-func (h *concurrencyHandler) ReceiveMessage(*structs.MessageStruct, chan<- []byte) {
+func (h *concurrencyHandler) ReceiveMessage(*bot.Message, bot.Session) {
 	current := h.current.Add(1)
 	for {
 		maximum := h.maximum.Load()
@@ -33,8 +31,6 @@ func (h *concurrencyHandler) ReceiveMessage(*structs.MessageStruct, chan<- []byt
 	time.Sleep(2 * time.Millisecond)
 	h.current.Add(-1)
 }
-
-func (*concurrencyHandler) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
 
 func TestDatabase_CRUD(t *testing.T) {
 	if err := essentials.OpenDatabase(filepath.Join(t.TempDir(), "cache.db")); err != nil {
@@ -92,31 +88,6 @@ func TestGetImageKey_RKeyDoesNotChangeImageIdentity(t *testing.T) {
 	}
 }
 
-func TestLoginInfo_GroupListSignalsReadiness(t *testing.T) {
-	info := &essentials.LoginInfo{}
-
-	payload := []byte(`{"status":"ok","data":[{"group_id":790252716,"group_name":"test","member_count":93,"max_member_count":200}],"message":"","echo":"groupList"}`)
-	var array structs.EchoMessageArrayStruct
-	if err := json.Unmarshal(payload, &array); err != nil {
-		t.Fatalf("decode group list: %v", err)
-	}
-	info.ReceiveEcho(&structs.EchoMessageStruct{
-		DataArray: array.Data,
-		Echo:      array.Echo,
-		Status:    array.Status,
-	}, make(chan []byte, 1))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if !info.WaitForGroups(ctx) {
-		t.Fatal("group list did not signal readiness")
-	}
-	groups := info.Groups()
-	if len(groups) != 1 || groups[0].GroupId != 790252716 {
-		t.Fatalf("groups = %#v", groups)
-	}
-}
-
 func TestPlugin_SerializesStatefulCallbacks(t *testing.T) {
 	handler := &concurrencyHandler{}
 	plugin := &essentials.Plugin{Name: "serialized", Enabled: true, Handler: handler}
@@ -126,7 +97,7 @@ func TestPlugin_SerializesStatefulCallbacks(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			plugin.HandleMessage(&structs.MessageStruct{}, make(chan []byte, 1))
+			plugin.HandleMessage(&bot.Message{}, bot.Session{})
 		}()
 	}
 	group.Wait()
@@ -157,13 +128,7 @@ func TestUpdate_IgnoresNonCommandMessages(t *testing.T) {
 		base.Branch = oldBranch
 	})
 
-	send := make(chan []byte, 1)
-	(&essentials.Update{}).ReceiveMessage(&structs.MessageStruct{Command: ""}, send)
-	select {
-	case message := <-send:
-		t.Fatalf("non-command message produced response %q", message)
-	default:
-	}
+	(&essentials.Update{}).ReceiveMessage(&bot.Message{Command: ""}, bot.Session{})
 }
 
 func TestRegisterAll_ExplicitStartup(t *testing.T) {
@@ -175,8 +140,8 @@ func TestRegisterAll_ExplicitStartup(t *testing.T) {
 			t.Fatalf("RegisterAll() error = %v", err)
 		}
 		t.Cleanup(essentials.StopPlugins)
-		if got := essentials.PluginCount(); got != 16 {
-			t.Fatalf("PluginCount() = %d, want 16", got)
+		if got := essentials.PluginCount(); got != 15 {
+			t.Fatalf("PluginCount() = %d, want 15", got)
 		}
 		return
 	}

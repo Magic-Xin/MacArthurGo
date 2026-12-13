@@ -2,36 +2,31 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/chatai"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/vinta/pangu"
 )
 
 type ChatAI struct {
+	historyTTL   time.Duration
 	ChatGPT      *chatai.ChatGPT
 	QWen         *chatai.QWen
 	Gemini       *chatai.Gemini
 	Github       *chatai.Github
-	Args         []string
 	FullArgs     []string
 	groupForward bool
 	panGu        bool
 	limits       chatRateLimits
-	replyMu      sync.Mutex
-	replies      map[string]chatReply
 }
-
-var chatActionSequence atomic.Uint64
 
 func registerChatAI() error {
 	chatGPT := chatai.ChatGPT{
@@ -80,37 +75,46 @@ func registerChatAI() error {
 	}
 	if gemini.Enabled {
 		for _, v := range gemini.ArgsMap {
-			fullArgs = append(fullArgs, v)
+			if v != "" {
+				fullArgs = append(fullArgs, v)
+			}
 		}
 	}
 	if github.Enabled {
 		for _, v := range github.ArgsMap {
-			fullArgs = append(fullArgs, v)
+			if v != "" {
+				fullArgs = append(fullArgs, v)
+			}
 		}
 	}
 
+	ttl := time.Duration(base.Config.Plugins.ChatAI.HistoryHours) * time.Hour
+	if base.Config.Plugins.ChatAI.Enable && ttl > 0 {
+		if err := essentials.InitConversations(); err != nil {
+			return err
+		}
+	}
 	chatAI := ChatAI{
+		historyTTL:   ttl,
 		ChatGPT:      &chatGPT,
 		QWen:         &qWen,
 		Gemini:       &gemini,
 		Github:       &github,
-		Args:         args,
 		FullArgs:     fullArgs,
 		groupForward: base.Config.Plugins.ChatAI.GroupForward,
 		panGu:        base.Config.Plugins.ChatAI.PanGu,
 	}
-	plugin := &essentials.Plugin{
+	plugin := &essentials.Plugin{CommandsOnly: true,
 		Name:    "chatAI",
 		Enabled: base.Config.Plugins.ChatAI.Enable,
-		Args:    append(args, "/chatai"),
+		Args:    append(fullArgs, "/chatai"),
 		Handler: &chatAI,
 	}
 
-	//go gemini.DeleteExpiredCache(3600, 1800)
 	return essentials.Register(plugin)
 }
 
-func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
+func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 	if messageStruct == nil {
 		return
 	}
@@ -122,7 +126,7 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 		return
 	}
 
-	if len(messageStruct.CleanMessage) < 1 {
+	if len(messageStruct.Args) < 1 {
 		return
 	}
 	if !chatAccessAllowed(messageStruct) {
@@ -141,7 +145,7 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 		}
 		seconds := (max(userWait, groupWait) + time.Second - 1) / time.Second
 		text := fmt.Sprintf("已超出%s RPM，还需等待 %d 秒。", scope, seconds)
-		send <- essentials.SendMsg(messageStruct, text, nil, false, true, "")
+		send.Reply(messageStruct, bot.Text(text))
 		return
 	}
 	if !essentials.CheckArgumentArray(messageStruct.Command, []string{"/aihelp", "/ai帮助"}) && c.beginChatReply(messageStruct, send) {
@@ -150,19 +154,21 @@ func (c *ChatAI) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<
 	c.answerMessage(messageStruct, nil, send)
 }
 
-func (c *ChatAI) answerMessage(messageStruct *structs.MessageStruct, quoted *chatQuote, send chan<- []byte) {
-	message := messageStruct.CleanMessage
+func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, send bot.Session) {
+	message := messageStruct.Args
 	var history []chatai.Turn
 	if quoted != nil {
 		history = quoted.turns
 	}
 	conversation := chatai.TextMessages(chatai.Conversation(history, message))
 
+	ctx, cancel := context.WithTimeout(send.Ctx, 3*time.Minute)
+	defer cancel()
 	var res []string
 	if essentials.CheckArgumentArray(messageStruct.Command, c.ChatGPT.Args) && c.ChatGPT.Enabled {
-		res = c.ChatGPT.RequireConversation(conversation)
+		res = c.ChatGPT.RequireConversation(ctx, conversation)
 	} else if essentials.CheckArgumentArray(messageStruct.Command, c.QWen.Args) && c.QWen.Enabled {
-		res = c.QWen.RequireConversation(conversation)
+		res = c.QWen.RequireConversation(ctx, conversation)
 	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Gemini.ArgsMap); ok && c.Gemini.Enabled {
 		var model string
 		switch key {
@@ -175,21 +181,21 @@ func (c *ChatAI) answerMessage(messageStruct *structs.MessageStruct, quoted *cha
 		default:
 			return
 		}
-		res = c.Gemini.RequireConversation(message, history, model)
+		res = c.Gemini.RequireConversation(ctx, message, history, model)
 	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Github.ArgsMap); ok && c.Github.Enabled {
 		switch key {
 		case "4o":
-			res = c.Github.RequireConversation(conversation, "gpt-4o")
+			res = c.Github.RequireConversation(ctx, conversation, "gpt-4o")
 		case "o1p":
-			res = c.Github.RequireConversation(conversation, "o1-preview")
+			res = c.Github.RequireConversation(ctx, conversation, "o1-preview")
 		case "o3m":
-			res = c.Github.RequireConversation(conversation, "o3-mini")
+			res = c.Github.RequireConversation(ctx, conversation, "o3-mini")
 		case "llama":
-			res = c.Github.RequireConversation(conversation, "Meta-Llama-3.1-405B-Instruct")
+			res = c.Github.RequireConversation(ctx, conversation, "Meta-Llama-3.1-405B-Instruct")
 		case "phi4":
-			res = c.Github.RequireConversation(conversation, "Phi-4")
+			res = c.Github.RequireConversation(ctx, conversation, "Phi-4")
 		case "r1":
-			res = c.Github.RequireConversation(conversation, "DeepSeek-R1")
+			res = c.Github.RequireConversation(ctx, conversation, "DeepSeek-R1")
 		default:
 			return
 		}
@@ -210,31 +216,34 @@ func (c *ChatAI) answerMessage(messageStruct *structs.MessageStruct, quoted *cha
 				c.Github.ArgsMap["4o"], c.Github.ArgsMap["o1p"], c.Github.ArgsMap["o3m"], c.Github.ArgsMap["llama"],
 				c.Github.ArgsMap["phi4"], c.Github.ArgsMap["r1"])
 		}
-		send <- essentials.SendMsg(messageStruct, text, nil, false, false, "")
+		send.Send(messageStruct, bot.Text(text))
 		return
 	} else {
 		return
 	}
 
+	if send.Ctx.Err() != nil {
+		return
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		send.Reply(messageStruct, bot.Text("AI 请求超时，请稍后重试"))
+		return
+	}
 	if res == nil {
 		return
 	}
 	if quoted != nil {
-		sources := quoted.sources
-		if !quoted.forwarded {
-			sources = []*structs.MessageStruct{quoted.source}
-		}
-		c.sendChatResponseWithHistory(messageStruct, res, send, quoted.forwarded, sources...)
+		c.sendChatResponseWithHistory(messageStruct, res, send, quoted.forwarded, quoted.sources...)
 	} else {
 		c.sendChatResponse(messageStruct, res, send)
 	}
 }
 
-func (c *ChatAI) sendChatResponse(message *structs.MessageStruct, responses []string, send chan<- []byte, quoted ...*structs.MessageStruct) {
+func (c *ChatAI) sendChatResponse(message *bot.Message, responses []string, send bot.Session, quoted ...*bot.Message) {
 	c.sendChatResponseWithHistory(message, responses, send, false, quoted...)
 }
 
-func (c *ChatAI) sendChatResponseWithHistory(message *structs.MessageStruct, responses []string, send chan<- []byte, forceForward bool, quoted ...*structs.MessageStruct) {
+func (c *ChatAI) sendChatResponseWithHistory(message *bot.Message, responses []string, send bot.Session, forceForward bool, quoted ...*bot.Message) {
 	if len(responses) == 0 {
 		return
 	}
@@ -245,30 +254,24 @@ func (c *ChatAI) sendChatResponseWithHistory(message *structs.MessageStruct, res
 			texts[i] = pangu.SpacingText(response)
 		}
 	}
-	var segments []cqcode.ArrayMessage
+	var segments []bot.Segment
 	hasImages := false
 	for _, text := range texts {
 		if strings.HasPrefix(text, "base64://") {
-			segments = append(segments, *cqcode.Image(text))
+			segments = append(segments, bot.Image(text))
 			hasImages = true
 		} else {
-			segments = append(segments, *cqcode.Text(text))
+			segments = append(segments, bot.Text(text))
 		}
 	}
-	if (message.MessageType == "group" && c.groupForward) || forceForward {
-		botID, botName := essentials.Info.Account()
-		if botID == "" {
-			botID = strconv.FormatInt(message.SelfId, 10)
-		}
-		if botName == "" {
-			botName = botID
-		}
-		nodes := make([]structs.ForwardNode, 0, len(texts)+len(quoted)+1)
+	if (message.Scene == "group" && c.groupForward) || forceForward {
+		botID, botName := essentials.Info.ForwardSender(message.SelfID)
+		nodes := make([]bot.Node, 0, len(texts)+len(quoted)+1)
 		for _, source := range append(quoted, message) {
 			if source == nil {
 				continue
 			}
-			content := chatForwardSourceContent(source.CleanMessage)
+			content := chatForwardSourceContent(source.Args)
 			if len(content) == 0 {
 				continue
 			}
@@ -276,115 +279,51 @@ func (c *ChatAI) sendChatResponseWithHistory(message *structs.MessageStruct, res
 			if name == "" {
 				name = source.Sender.Nickname
 			}
-			uin := strconv.FormatInt(source.UserId, 10)
+			uin := strconv.FormatInt(source.UserID, 10)
 			if name == "" {
 				name = uin
 			}
-			nodes = append(nodes, *essentials.ConstructForwardNode(uin, name, content))
+			nodes = append(nodes, bot.Node{UserID: source.UserID, Name: name, Segments: content})
 		}
 		for _, segment := range segments {
-			nodes = append(nodes, *essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{segment}))
+			nodes = append(nodes, bot.Node{UserID: botID, Name: botName, Segments: []bot.Segment{segment}})
 		}
-		echo := fmt.Sprintf("geminiforward|%d|%d", message.MessageId, chatActionSequence.Add(1))
-		entry := essentials.EchoCache{
-			Value:        structs.MessageStruct{MessageType: message.MessageType, GroupId: message.GroupId, UserId: message.UserId, MessageId: message.MessageId},
-			Time:         time.Now().Unix(),
-			FallbackText: strings.Join(texts, "\n\n"),
-		}
-		if hasImages {
-			entry.FallbackMessage = segments
-		}
-		essentials.SetCache(echo, entry)
-		if message.MessageType == "group" {
-			send <- essentials.SendGroupForward(message, nodes, echo)
-		} else {
-			send <- essentials.SendPrivateForward(message, nodes, echo)
-		}
-		return
-	}
-	if len(segments) == 1 && segments[0].Type == "text" {
-		send <- essentials.SendMsg(message, texts[0], nil, false, false, "")
-	} else {
-		send <- essentials.SendMsg(message, "", segments, false, false, "")
-	}
-}
-
-func chatForwardSourceContent(message []cqcode.ArrayMessage) []cqcode.ArrayMessage {
-	content := make([]cqcode.ArrayMessage, 0, len(message))
-	for _, segment := range message {
-		// The referenced message is included as its own node, so a reply segment
-		// inside the forwarded prompt is redundant and can reference stale IDs.
-		if segment.Type == "reply" || segment.Type == "forward" || segment.Type == "node" {
-			continue
-		}
-		if _, isForward := chatForwardCard([]cqcode.ArrayMessage{segment}); isForward {
-			continue
-		}
-		if segment.Type == "text" {
-			text, ok := segment.Data["text"].(string)
-			if !ok || strings.TrimSpace(text) == "" {
-				continue
+		receipt, err := send.Forward(message, nodes)
+		if err != nil {
+			var rejected *bot.Rejection
+			if errors.As(err, &rejected) {
+				if !hasImages {
+					segments = []bot.Segment{bot.Text(strings.Join(texts, "\n\n"))}
+				}
+				send.Reply(message, segments...)
 			}
+			return
 		}
-		data := make(map[string]any, len(segment.Data))
-		for key, value := range segment.Data {
-			data[key] = value
-		}
-		if segment.Type == "image" {
-			if url, ok := data["url"].(string); ok && url != "" {
-				if encoded := essentials.ImageToBase64(url); encoded != nil {
-					data["file"] = *encoded
-				} else {
-					data["file"] = url
+		if c.historyTTL > 0 && receipt.Seq > 0 && message.SelfID > 0 {
+			if snapshot := historySnapshot(nodes); len(snapshot) > 0 {
+				if err := essentials.SaveConversation(conversationRef(message, receipt.Seq), snapshot); err != nil {
+					log.Printf("Save AI conversation: %v", err)
 				}
 			}
 		}
-		content = append(content, cqcode.ArrayMessage{Type: segment.Type, Data: data})
+		return
+	}
+	send.Send(message, segments...)
+}
+
+func chatForwardSourceContent(message []bot.Segment) []bot.Segment {
+	content := make([]bot.Segment, 0, len(message))
+	for _, s := range message {
+		switch s.Type {
+		case bot.TextKind:
+			if strings.TrimSpace(s.Text) == "" {
+				continue
+			}
+		case bot.ImageKind, bot.AudioKind, bot.VideoKind, bot.FaceKind, bot.MentionKind, bot.MentionAllKind:
+		default:
+			continue
+		}
+		content = append(content, s)
 	}
 	return content
-}
-
-func chatQuotedSource(echo *structs.EchoMessageStruct) *structs.MessageStruct {
-	message := &structs.MessageStruct{UserId: echo.Data.Sender.UserId, CleanMessage: echo.Data.Message}
-	message.Sender.Card = echo.Data.Sender.Card
-	message.Sender.Nickname = echo.Data.Sender.Nickname
-	if message.Sender.Nickname == "" {
-		message.Sender.Nickname = echo.Data.Nickname
-	}
-	return message
-}
-
-func (c *ChatAI) receiveChatForwardEcho(echo *structs.EchoMessageStruct, send chan<- []byte) {
-	failed := echo.Status == "failed" || (echo.Retcode != 0 && echo.Status != "async")
-	if !failed && echo.Status != "ok" {
-		return
-	}
-	entry, ok := essentials.TakeCache(echo.Echo)
-	if !ok || !failed {
-		return
-	}
-	reason := echo.Message
-	if reason == "" {
-		reason = echo.Wording
-	}
-	log.Printf("ChatAI forward failed: group=%d message=%d retcode=%d reason=%s; replying with original answer", entry.Value.GroupId, entry.Value.MessageId, echo.Retcode, reason)
-	if entry.FallbackMessage != nil {
-		send <- essentials.SendMsg(&entry.Value, "", entry.FallbackMessage, false, true, "")
-	} else {
-		send <- essentials.SendMsg(&entry.Value, entry.FallbackText, nil, false, true, "")
-	}
-}
-
-func (c *ChatAI) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, send chan<- []byte) {
-	if echoMessageStruct == nil {
-		return
-	}
-	if strings.HasPrefix(echoMessageStruct.Echo, "chataireply|") {
-		c.receiveChatReply(echoMessageStruct, send)
-		return
-	}
-	if strings.HasPrefix(echoMessageStruct.Echo, "geminiforward|") {
-		c.receiveChatForwardEcho(echoMessageStruct, send)
-		return
-	}
 }

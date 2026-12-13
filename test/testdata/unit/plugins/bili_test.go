@@ -46,7 +46,7 @@ func TestBiliLiveData(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("User-Agent") != "MacArthurGo/1.0" {
+				if r.Header.Get("User-Agent") != "MacArthurGo/2.0" {
 					t.Errorf("User-Agent = %q", r.Header.Get("User-Agent"))
 				}
 				switch r.URL.Path {
@@ -70,7 +70,7 @@ func TestBiliLiveData(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got := (&Bili{}).getLiveDataFromAPI("6655", server.URL)
+			got := (&Bili{}).getLiveDataFromAPI(t.Context(), "6655", server.URL)
 			if tt.wantRoom == "" {
 				if got != nil {
 					t.Fatalf("getLiveDataFromAPI() = %#v, want nil", got)
@@ -83,7 +83,7 @@ func TestBiliLiveData(t *testing.T) {
 			if got.RoomId != tt.wantRoom || got.Url != tt.wantURL || got.Status != tt.wantStatus || got.User != tt.wantName {
 				t.Errorf("live data = %#v", got)
 			}
-			messages := got.ToArrayMessage()
+			messages := got.Segments()
 			imageCount := 0
 			for _, message := range messages {
 				if message.Type == "image" {

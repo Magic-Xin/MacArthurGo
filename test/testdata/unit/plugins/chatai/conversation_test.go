@@ -1,8 +1,8 @@
 package chatai
 
 import (
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs/cqcode"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -31,7 +31,7 @@ func TestConversationCleansOnlyAssistantHeadings(t *testing.T) {
 		{"ordinary answer label", "answer: 正文", "answer: 正文", RoleAssistant},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			original := []cqcode.ArrayMessage{*cqcode.Text(test.text)}
+			original := []bot.Segment{bot.Text(test.text)}
 			turn := PrepareTurn(Turn{Role: test.role, Content: original})
 			messages := TextMessages([]Turn{turn})
 			if test.want == "" {
@@ -41,7 +41,7 @@ func TestConversationCleansOnlyAssistantHeadings(t *testing.T) {
 			} else if len(messages) != 1 || messages[0].Content != test.want || messages[0].Role != test.role {
 				t.Fatalf("cleaned = %#v, want role %s text %q", messages, test.role, test.want)
 			}
-			if original[0].Data["text"] != test.text {
+			if original[0].Text != test.text {
 				t.Fatal("cleaning mutated the original forwarded card")
 			}
 		})
@@ -56,9 +56,9 @@ func TestTextProvidersSerializeConversationRoles(t *testing.T) {
 	previous := essentials.HTTPClient
 	t.Cleanup(func() { essentials.HTTPClient = previous })
 	turns := Conversation([]Turn{
-		{Role: RoleUser, Content: []cqcode.ArrayMessage{*cqcode.Text("previous question")}},
-		{Role: RoleAssistant, Content: []cqcode.ArrayMessage{*cqcode.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
-	}, []cqcode.ArrayMessage{*cqcode.Reply("42"), *cqcode.Text("current question")})
+		{Role: RoleUser, Content: []bot.Segment{bot.Text("previous question")}},
+		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
+	}, []bot.Segment{bot.Reply(42), bot.Text("current question")})
 	want := []TextMessage{{RoleUser, "previous question"}, {RoleAssistant, "previous answer"}, {RoleUser, "current question"}}
 	for _, provider := range []string{"ChatGPT", "Qwen", "Github"} {
 		t.Run(provider, func(t *testing.T) {
@@ -89,11 +89,11 @@ func TestTextProvidersSerializeConversationRoles(t *testing.T) {
 			var responses []string
 			switch provider {
 			case "ChatGPT":
-				responses = (&ChatGPT{ApiKey: "test", Model: "gpt-4o"}).RequireConversation(messages)
+				responses = (&ChatGPT{ApiKey: "test", Model: "gpt-4o"}).RequireConversation(t.Context(), messages)
 			case "Qwen":
-				responses = (&QWen{Model: "qwen-plus"}).RequireConversation(messages)
+				responses = (&QWen{Model: "qwen-plus"}).RequireConversation(t.Context(), messages)
 			case "Github":
-				responses = (&Github{}).RequireConversation(messages, "gpt-4o")
+				responses = (&Github{}).RequireConversation(t.Context(), messages, "gpt-4o")
 			}
 			if calls != 1 || len(responses) == 0 {
 				t.Fatalf("calls=%d responses=%#v", calls, responses)
@@ -150,11 +150,11 @@ func TestGeminiSerializesUserModelUserConversation(t *testing.T) {
 	defer server.Close()
 	g := &Gemini{ApiKey: "test", httpOptions: genai.HTTPOptions{BaseURL: server.URL}}
 	history := []Turn{
-		{Role: RoleUser, Content: []cqcode.ArrayMessage{*cqcode.Text("high previous question")}},
-		{Role: RoleAssistant, Content: []cqcode.ArrayMessage{*cqcode.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
+		{Role: RoleUser, Content: []bot.Segment{bot.Text("high previous question")}},
+		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
 	}
-	history[1].Content = append(history[1].Content, cqcode.ArrayMessage{Type: "image", Data: map[string]any{"url": server.URL + "/image"}})
-	responses := g.RequireConversation([]cqcode.ArrayMessage{*cqcode.Reply("42"), *cqcode.Text("low current question")}, history, GeminiFlashModel)
+	history[1].Content = append(history[1].Content, bot.Image(server.URL+"/image"))
+	responses := g.RequireConversation(t.Context(), []bot.Segment{bot.Reply(42), bot.Text("low current question")}, history, GeminiFlashModel)
 	if len(responses) != 1 || !strings.HasSuffix(responses[0], "reply") {
 		t.Fatalf("response=%#v", responses)
 	}

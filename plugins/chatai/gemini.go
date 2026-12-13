@@ -1,9 +1,8 @@
 package chatai
 
 import (
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -14,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"google.golang.org/genai"
@@ -35,60 +33,7 @@ type Gemini struct {
 	httpOptions genai.HTTPOptions
 }
 
-type RMap struct {
-	Data      []cqcode.ArrayMessage
-	OriginStr string
-	Time      int64
-}
-
-type HMap struct {
-	History []*genai.Content
-	Time    int64
-}
-
-func (g *Gemini) RequireAnswer(message []cqcode.ArrayMessage, messageID int64, modelName string) ([]string, []byte) {
-	message, thinkingLevel := parseGeminiThinking(message, modelName)
-	var parts []*genai.Part
-
-	for _, msg := range message {
-		switch msg.Type {
-		case "image":
-			if url, ok := msg.Data["url"].(string); ok {
-				if data, imgType, err := g.ImageProcessing(essentials.GetImageData(url)); err == nil {
-					parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
-				} else {
-					log.Printf("Image processing error: %v", err)
-				}
-			}
-		case "reply":
-			echo := fmt.Sprintf("gemini|%d|%s", messageID, modelName)
-			idStr := msg.Data["id"].(string)
-			id, err := strconv.ParseInt(idStr, 10, 64)
-			if err != nil {
-				log.Printf("Failed to convert id to int64: %v", err)
-				continue
-			}
-			return nil, essentials.SendAction("get_msg", structs.GetMsg{Id: id}, echo)
-		case "text":
-			if text, ok := msg.Data["text"].(string); ok && text != "" {
-				parts = append(parts, &genai.Part{Text: text})
-			}
-		}
-	}
-
-	resp, err := g.GetResponse(parts, modelName, thinkingLevel)
-	if err != nil {
-		log.Printf("Get response error: %v", err)
-	}
-
-	return resp, nil
-}
-
-func (g *Gemini) RequireEchoAnswer(originMessage, echoMessage []cqcode.ArrayMessage, modelName string) []string {
-	return g.RequireConversation(originMessage, []Turn{{Role: RoleUser, Content: echoMessage}}, modelName)
-}
-
-func (g *Gemini) RequireConversation(originMessage []cqcode.ArrayMessage, history []Turn, modelName string) []string {
+func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Segment, history []Turn, modelName string) []string {
 	originMessage, thinkingLevel := parseGeminiThinking(originMessage, modelName)
 	var contents []*genai.Content
 	for _, turn := range Conversation(history, originMessage) {
@@ -96,15 +41,20 @@ func (g *Gemini) RequireConversation(originMessage []cqcode.ArrayMessage, histor
 		for _, msg := range turn.Content {
 			switch msg.Type {
 			case "image":
-				if url, ok := msg.Data["url"].(string); ok {
-					if data, imgType, err := g.ImageProcessing(essentials.GetImageData(url)); err == nil {
+				if url := msg.URI; url != "" {
+					image, err := essentials.FetchImageData(ctx, url)
+					if err != nil {
+						log.Printf("Fetch image: %v", err)
+						continue
+					}
+					if data, imgType, err := g.ImageProcessing(image); err == nil {
 						parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
 					} else {
 						log.Printf("Image processing error: %v", err)
 					}
 				}
 			case "text":
-				if text, ok := msg.Data["text"].(string); ok && text != "" {
+				if text := msg.Text; text != "" {
 					parts = append(parts, &genai.Part{Text: text})
 				}
 			}
@@ -119,7 +69,7 @@ func (g *Gemini) RequireConversation(originMessage []cqcode.ArrayMessage, histor
 		contents = append(contents, &genai.Content{Role: role, Parts: parts})
 	}
 
-	resp, err := g.getConversationResponse(contents, modelName, thinkingLevel)
+	resp, err := g.getConversationResponse(ctx, contents, modelName, thinkingLevel)
 	if err != nil {
 		log.Printf("Get response error: %v", err)
 	}
@@ -127,12 +77,11 @@ func (g *Gemini) RequireConversation(originMessage []cqcode.ArrayMessage, histor
 	return resp
 }
 
-func (g *Gemini) GetResponse(parts []*genai.Part, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
-	return g.getConversationResponse([]*genai.Content{{Role: genai.RoleUser, Parts: parts}}, modelName, thinkingLevel)
+func (g *Gemini) GetResponse(ctx context.Context, parts []*genai.Part, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
+	return g.getConversationResponse(ctx, []*genai.Content{{Role: genai.RoleUser, Parts: parts}}, modelName, thinkingLevel)
 }
 
-func (g *Gemini) getConversationResponse(contents []*genai.Content, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
-	ctx := context.Background()
+func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.Content, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:      g.ApiKey,
 		Backend:     genai.BackendGeminiAPI,
@@ -186,13 +135,13 @@ func IsGeminiTextModel(modelName string) bool {
 
 // Only the first text argument after the command selects a thinking level.
 // Copy the changed segment so quote handling can reuse the original request.
-func parseGeminiThinking(message []cqcode.ArrayMessage, modelName string) ([]cqcode.ArrayMessage, genai.ThinkingLevel) {
+func parseGeminiThinking(message []bot.Segment, modelName string) ([]bot.Segment, genai.ThinkingLevel) {
 	if !IsGeminiTextModel(modelName) {
 		return message, ""
 	}
 	for i, segment := range message {
-		text, ok := segment.Data["text"].(string)
-		if segment.Type != "text" || !ok || strings.TrimSpace(text) == "" {
+		text := segment.Text
+		if segment.Type != "text" || strings.TrimSpace(text) == "" {
 			continue
 		}
 		match := geminiThinkingArgument.FindStringSubmatch(text)
@@ -203,13 +152,8 @@ func parseGeminiThinking(message []cqcode.ArrayMessage, modelName string) ([]cqc
 		if level == "MID" {
 			level = genai.ThinkingLevelMedium
 		}
-		cleaned := append([]cqcode.ArrayMessage(nil), message...)
-		data := make(map[string]any, len(segment.Data))
-		for key, value := range segment.Data {
-			data[key] = value
-		}
-		data["text"] = text[len(match[0]):]
-		cleaned[i].Data = data
+		cleaned := append([]bot.Segment(nil), message...)
+		cleaned[i].Text = text[len(match[0]):]
 		return cleaned, level
 	}
 	return message, ""

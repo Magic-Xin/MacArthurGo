@@ -2,9 +2,7 @@ package plugins
 
 import (
 	"MacArthurGo/base"
-	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
+	"MacArthurGo/internal/bot"
 	"fmt"
 	"log"
 	"slices"
@@ -14,35 +12,35 @@ import (
 	"time"
 )
 
-func chatAccessAllowed(message *structs.MessageStruct) bool {
-	group := message.MessageType == "group"
-	if message.UserId <= 0 || (group && message.GroupId <= 0) || (!group && message.MessageType != "private") {
+func chatAccessAllowed(message *bot.Message) bool {
+	group := message.Scene == "group"
+	if message.UserID <= 0 || (group && message.GroupID <= 0) || (!group && message.Scene != "friend") {
 		return false
 	}
 	cfg := base.Config
 	cfg.Mutex.RLock()
 	defer cfg.Mutex.RUnlock()
 	chat := &cfg.Plugins.ChatAI
-	return message.UserId == cfg.Admin || slices.Contains(chat.UserWhitelist, message.UserId) ||
-		(group && slices.Contains(chat.GroupWhitelist, message.GroupId))
+	return message.UserID == cfg.Admin || slices.Contains(chat.UserWhitelist, message.UserID) ||
+		(group && slices.Contains(chat.GroupWhitelist, message.GroupID))
 }
 
-func manageChatAccess(message *structs.MessageStruct, send chan<- []byte) {
+func manageChatAccess(message *bot.Message, send bot.Session) {
 	cfg := base.Config
-	group := message.MessageType == "group"
-	if cfg.Admin <= 0 || message.UserId != cfg.Admin || (!group && message.MessageType != "private") {
+	group := message.Scene == "group"
+	if cfg.Admin <= 0 || message.UserID != cfg.Admin || (!group && message.Scene != "friend") {
 		return
 	}
 	reply := func(text string) {
-		send <- essentials.SendMsg(message, text, nil, false, true, "")
+		send.Reply(message, bot.Text(text))
 	}
-	args := chatAccessArgs(message.CleanMessage, group)
+	args := chatAccessArgs(message.Args, group)
 	if len(args) == 1 && (args[0] == "on" || args[0] == "off") {
-		if !group || message.GroupId <= 0 {
+		if !group || message.GroupID <= 0 {
 			return
 		}
 		enabled := args[0] == "on"
-		if err := cfg.SetChatAIWhitelist(true, message.GroupId, enabled); err != nil {
+		if err := cfg.SetChatAIWhitelist(true, message.GroupID, enabled); err != nil {
 			log.Printf("Save ChatAI group whitelist: %v", err)
 			reply("保存 ChatAI 白名单失败")
 			return
@@ -80,24 +78,19 @@ func manageChatAccess(message *structs.MessageStruct, send chan<- []byte) {
 	}
 }
 
-func chatAccessArgs(message []cqcode.ArrayMessage, group bool) []string {
+func chatAccessArgs(message []bot.Segment, group bool) []string {
 	var args []string
 	for _, segment := range message {
 		switch segment.Type {
 		case "reply":
 		case "text":
-			text, _ := segment.Data["text"].(string)
+			text := segment.Text
 			args = append(args, strings.Fields(text)...)
-		case "at":
+		case "mention":
 			if !group || len(args) != 1 || (args[0] != "add" && args[0] != "del") {
 				return nil
 			}
-			qq := segment.Data["qq"]
-			if number, ok := qq.(float64); ok {
-				args = append(args, strconv.FormatFloat(number, 'f', -1, 64))
-			} else {
-				args = append(args, fmt.Sprint(qq))
-			}
+			args = append(args, strconv.FormatInt(segment.UserID, 10))
 		default:
 			return nil
 		}
@@ -118,7 +111,7 @@ type chatRateLimits struct {
 
 // take consumes a request only if both applicable buckets have a token.
 // When blocked, it returns the time until each depleted bucket can be used.
-func (limits *chatRateLimits) take(message *structs.MessageStruct, now time.Time) (userWait, groupWait time.Duration) {
+func (limits *chatRateLimits) take(message *bot.Message, now time.Time) (userWait, groupWait time.Duration) {
 	limits.mu.Lock()
 	defer limits.mu.Unlock()
 	if limits.refillAt == nil {
@@ -135,10 +128,10 @@ func (limits *chatRateLimits) take(message *structs.MessageStruct, now time.Time
 
 	// refillAt is when a bucket would be full again with no more requests.
 	deadline := now.Add(time.Minute)
-	user := chatRateKey{id: message.UserId}
+	user := chatRateKey{id: message.UserID}
 	userWait = max(0, limits.refillAt[user].Sub(now))
-	group := chatRateKey{id: message.GroupId, group: true}
-	isGroup := message.MessageType == "group"
+	group := chatRateKey{id: message.GroupID, group: true}
+	isGroup := message.Scene == "group"
 	var groupRefill time.Time
 	if isGroup {
 		refillAt := limits.refillAt[group]

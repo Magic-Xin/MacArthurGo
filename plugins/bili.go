@@ -2,10 +2,9 @@ package plugins
 
 import (
 	"MacArthurGo/base"
+	"MacArthurGo/internal/bot"
 	"MacArthurGo/internal/urlmatch"
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
-	"MacArthurGo/structs/cqcode"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -89,28 +88,26 @@ func registerBili() error {
 	return essentials.Register(plugin)
 }
 
-func (b *Bili) Start(ctx context.Context, send chan<- []byte) {
-	if send == nil || b.AiSummarize.loginMsg == "" {
-		return
-	}
-	message := structs.MessageStruct{MessageType: "private", UserId: base.Config.Admin}
-	select {
-	case send <- essentials.SendMsg(&message, b.AiSummarize.loginMsg, nil, false, false, ""):
-		b.AiSummarize.loginMsg = ""
-	case <-ctx.Done():
+func (b *Bili) Run(send bot.Session) {
+	if base.Config.Admin > 0 && b.AiSummarize.loginMsg != "" {
+		send.Send(&bot.Message{Scene: bot.Friend, UserID: base.Config.Admin}, bot.Text(b.AiSummarize.loginMsg))
 	}
 }
 
-func (b *Bili) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- []byte) {
-	if essentials.CheckArgumentArray(messageStruct.Command, []string{"/bili_login"}) && messageStruct.UserId == base.Config.Admin {
+func (b *Bili) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
+	if essentials.CheckArgumentArray(messageStruct.Command, []string{"/bili_login"}) && messageStruct.UserID == base.Config.Admin {
+		if messageStruct.Scene != bot.Friend {
+			send.Reply(messageStruct, bot.Text("请私聊使用 /bili_login"))
+			return
+		}
 		b.AiSummarize.Login(messageStruct, send)
 		return
 	}
 
-	rawMsg := messageStruct.RawMessage
+	rawMsg := messageStruct.PlainText
 	if match := biliShortPattern.FindStringSubmatch(rawMsg); match != nil {
 		replaceUrl := strings.Replace(match[1], "\\", "", -1)
-		if orgUrl := essentials.GetOriginUrl("https://" + replaceUrl); orgUrl != nil {
+		if orgUrl := essentials.GetOriginUrl(send.Ctx, "https://"+replaceUrl); orgUrl != nil {
 			rawMsg = *orgUrl
 		}
 	}
@@ -121,29 +118,27 @@ func (b *Bili) ReceiveMessage(messageStruct *structs.MessageStruct, send chan<- 
 	)
 
 	if videoID, ok := urlmatch.BiliVideoID(rawMsg); ok {
-		videoData = b.getVideoData(videoID)
+		videoData = b.getVideoData(send.Ctx, videoID)
 	} else if roomID, ok := urlmatch.BiliLiveRoomID(rawMsg); ok {
-		liveData = b.getLiveData(roomID)
+		liveData = b.getLiveData(send.Ctx, roomID)
 	} else {
 		return
 	}
 
 	if videoData != nil {
-		e, r := b.AiSummarize.Summarize(videoData, true)
-		if r != nil {
+		e, r := b.AiSummarize.Summarize(send.Ctx, videoData, true)
+		if len(r) > 0 {
 			videoData.Summary = "AI 视频总结：" + r[0]
 		} else {
 			videoData.Summary = e
 		}
-		send <- essentials.SendMsg(messageStruct, "", videoData.ToArrayMessage(), false, true, "")
+		send.Reply(messageStruct, videoData.Segments()...)
 	} else if liveData != nil {
-		send <- essentials.SendMsg(messageStruct, "", liveData.ToArrayMessage(), false, true, "")
+		send.Reply(messageStruct, liveData.Segments()...)
 	}
 }
 
-func (b *Bili) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
-
-func (b *Bili) getVideoData(vid string) *VideoData {
+func (b *Bili) getVideoData(ctx context.Context, vid string) *VideoData {
 	const api = "https://api.bilibili.com/x/web-interface/view?"
 
 	var reqUrl string
@@ -152,52 +147,21 @@ func (b *Bili) getVideoData(vid string) *VideoData {
 	} else {
 		reqUrl = api + "aid=" + vid[2:]
 	}
-	req, err := http.NewRequest("GET", reqUrl, nil)
-	if err != nil {
-		log.Printf("Video url parser request error: %v", err)
-		return nil
-	}
-	resp, err := essentials.HTTPClient.Do(req)
-	if err != nil {
-		log.Printf("Video url parser response error: %v", err)
-		return nil
-	}
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			log.Printf("Video url parser close error: %v", err)
+	type video struct {
+		Title, Pic, Bvid string
+		Aid, Cid         int64
+		Owner            struct {
+			Name string
+			Mid  int64
 		}
-	}(resp.Body)
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Printf("Video url parser read body error: %v", err)
+		Stat struct{ View, Danmaku int64 }
+	}
+	v, err := fetchBiliAPI[video](ctx, reqUrl)
+	if err != nil || v.Aid <= 0 || v.Title == "" {
+		log.Printf("Video data missing or invalid: %v", err)
 		return nil
 	}
-
-	var i any
-	err = json.Unmarshal(body, &i)
-	if err != nil {
-		log.Printf("Video url parser unmarshal error: %v", err)
-		return nil
-	}
-
-	ctx := i.(map[string]any)
-	if ctx["code"].(float64) != 0 {
-		return nil
-	}
-	data := &VideoData{
-		Title:        ctx["data"].(map[string]any)["title"].(string),
-		Author:       ctx["data"].(map[string]any)["owner"].(map[string]any)["name"].(string),
-		ThumbnailUrl: ctx["data"].(map[string]any)["pic"].(string),
-		Aid:          strconv.FormatInt(int64(ctx["data"].(map[string]any)["aid"].(float64)), 10),
-		Bvid:         ctx["data"].(map[string]any)["bvid"].(string),
-		Cid:          strconv.FormatInt(int64(ctx["data"].(map[string]any)["cid"].(float64)), 10),
-		Mid:          strconv.FormatInt(int64(ctx["data"].(map[string]any)["owner"].(map[string]any)["mid"].(float64)), 10),
-		Playtime:     b.iToS(int64(ctx["data"].(map[string]any)["stat"].(map[string]any)["view"].(float64))),
-		Danmaku:      b.iToS(int64(ctx["data"].(map[string]any)["stat"].(map[string]any)["danmaku"].(float64))),
-		Url:          "https://www.bilibili.com/video/" + vid,
-	}
-	return data
+	return &VideoData{Title: v.Title, Author: v.Owner.Name, ThumbnailUrl: v.Pic, Aid: strconv.FormatInt(v.Aid, 10), Bvid: v.Bvid, Cid: strconv.FormatInt(v.Cid, 10), Mid: strconv.FormatInt(v.Owner.Mid, 10), Playtime: b.iToS(v.Stat.View), Danmaku: b.iToS(v.Stat.Danmaku), Url: "https://www.bilibili.com/video/" + vid}
 }
 
 func (*Bili) iToS(i int64) string {
@@ -207,8 +171,8 @@ func (*Bili) iToS(i int64) string {
 	return fmt.Sprintf("%d", i)
 }
 
-func (b *Bili) getLiveData(roomID string) *LiveData {
-	return b.getLiveDataFromAPI(roomID, "https://api.live.bilibili.com")
+func (b *Bili) getLiveData(ctx context.Context, roomID string) *LiveData {
+	return b.getLiveDataFromAPI(ctx, roomID, "https://api.live.bilibili.com")
 }
 
 type biliAPIResponse[T any] struct {
@@ -235,13 +199,13 @@ type biliMasterInfo struct {
 	} `json:"info"`
 }
 
-func fetchBiliLiveAPI[T any](endpoint string) (T, error) {
+func fetchBiliAPI[T any](ctx context.Context, endpoint string) (T, error) {
 	var result biliAPIResponse[T]
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return result.Data, err
 	}
-	req.Header.Set("User-Agent", "MacArthurGo/1.0")
+	req.Header.Set("User-Agent", "MacArthurGo/2.0")
 	resp, err := essentials.HTTPClient.Do(req)
 	if err != nil {
 		return result.Data, err
@@ -250,7 +214,7 @@ func fetchBiliLiveAPI[T any](endpoint string) (T, error) {
 	if resp.StatusCode != http.StatusOK {
 		return result.Data, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
 		return result.Data, err
 	}
 	if result.Code != 0 {
@@ -259,8 +223,8 @@ func fetchBiliLiveAPI[T any](endpoint string) (T, error) {
 	return result.Data, nil
 }
 
-func (b *Bili) getLiveDataFromAPI(roomID, apiBase string) *LiveData {
-	room, err := fetchBiliLiveAPI[biliRoomInfo](apiBase + "/room/v1/Room/get_info?room_id=" + url.QueryEscape(roomID))
+func (b *Bili) getLiveDataFromAPI(ctx context.Context, roomID, apiBase string) *LiveData {
+	room, err := fetchBiliAPI[biliRoomInfo](ctx, apiBase+"/room/v1/Room/get_info?room_id="+url.QueryEscape(roomID))
 	if err != nil {
 		log.Printf("Live room parser error: %v", err)
 		return nil
@@ -272,7 +236,7 @@ func (b *Bili) getLiveDataFromAPI(roomID, apiBase string) *LiveData {
 
 	data := &LiveData{Title: room.Title, ThumbnailUrl: room.Keyframe}
 	if room.UID != 0 {
-		master, err := fetchBiliLiveAPI[biliMasterInfo](apiBase + "/live_user/v1/Master/info?uid=" + strconv.FormatInt(room.UID, 10))
+		master, err := fetchBiliAPI[biliMasterInfo](ctx, apiBase+"/live_user/v1/Master/info?uid="+strconv.FormatInt(room.UID, 10))
 		if err != nil {
 			log.Printf("Live master parser error: %v", err)
 		} else {
@@ -301,96 +265,64 @@ func (b *Bili) getLiveDataFromAPI(roomID, apiBase string) *LiveData {
 	return data
 }
 
-func (a *AISummarize) Login(messageStruct *structs.MessageStruct, send chan<- []byte) {
+func (a *AISummarize) Login(messageStruct *bot.Message, send bot.Session) {
 	const genQr = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 	const login = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
 
-	req, err := http.NewRequest("GET", genQr, nil)
-	if err != nil {
-		log.Printf("Bili Login Error: %s", err)
+	type qr struct {
+		URL string
+		Key string `json:"qrcode_key"`
+	}
+	ctx, cancel := context.WithTimeout(send.Ctx, 3*time.Minute)
+	defer cancel()
+	code, err := fetchBiliAPI[qr](ctx, genQr)
+	if err != nil || code.Key == "" || code.URL == "" {
+		send.Send(messageStruct, bot.Text("无法获取登录二维码"))
 		return
 	}
-
-	resp, err := essentials.HTTPClient.Do(req)
-	if err != nil {
-		log.Printf("Bili Login Error: %s", err)
+	if _, err := send.Send(messageStruct, bot.Text(code.URL)); err != nil {
 		return
 	}
-
-	body, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		log.Printf("Bili Login Error: %s", err)
-		return
-	}
-
-	var i any
-	err = json.Unmarshal(body, &i)
-	if err != nil {
-		log.Printf("Bili Login Error: %s", err)
-		return
-	}
-
-	ctx := i.(map[string]any)
-	if ctx["code"].(float64) != 0 {
-		log.Printf("Bili Login Error: %s", ctx["message"].(string))
-		return
-	}
-
-	qrUrl := ctx["data"].(map[string]any)["url"].(string)
-	qrKey := ctx["data"].(map[string]any)["qrcode_key"].(string)
-	send <- essentials.SendMsg(messageStruct, qrUrl, nil, false, false, "")
-
-	for x := 0; x < 18; x++ { // timeout 180s
-		time.Sleep(time.Second * 10)
-		req, err := http.NewRequest("GET", login+"?qrcode_key="+qrKey, nil)
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, login+"?qrcode_key="+url.QueryEscape(code.Key), nil)
 		if err != nil {
-			log.Printf("Bili Login Error: %s", err)
 			return
 		}
-
 		resp, err := essentials.HTTPClient.Do(req)
 		if err != nil {
-			log.Printf("Bili Login Error: %s", err)
 			return
 		}
-
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			log.Printf("Bili Login Error: %s", err)
+		var status biliAPIResponse[struct {
+			Code         *int
+			RefreshToken string `json:"refresh_token"`
+			Timestamp    int64
+		}]
+		err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&status)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || status.Code != 0 || status.Data.Code == nil {
 			return
 		}
-
-		var i any
-		err = json.Unmarshal(body, &i)
-		if err != nil {
-			log.Printf("Bili Login Error: %s", err)
-			return
-		}
-
-		ctx := i.(map[string]any)
-		if ctx["code"].(float64) == 0 {
-			if ctx["data"].(map[string]any)["code"].(float64) == 0 {
-				a.LoginInfo.Cookies = resp.Cookies()
-				a.LoginInfo.RefreshToken = ctx["data"].(map[string]any)["refresh_token"].(string)
-				a.LoginInfo.TimeStamp = int64(ctx["data"].(map[string]any)["timestamp"].(float64))
-				a.SaveLoginInfo()
-				send <- essentials.SendMsg(messageStruct, "登录成功", nil, false, false, "")
-				return
-			} else if ctx["code"].(float64) == 86038 {
-				send <- essentials.SendMsg(messageStruct, "二维码已失效, 请重新获取", nil, false, false, "")
+		switch *status.Data.Code {
+		case 0:
+			if len(resp.Cookies()) == 0 {
 				return
 			}
+			a.LoginInfo = &BiliLogin{Cookies: resp.Cookies(), RefreshToken: status.Data.RefreshToken, TimeStamp: status.Data.Timestamp}
+			a.SaveLoginInfo()
+			send.Send(messageStruct, bot.Text("登录成功"))
+			return
+		case 86038:
+			send.Send(messageStruct, bot.Text("二维码已失效, 请重新获取"))
+			return
 		}
 	}
-
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			log.Printf("Bili Login Error: %s", err)
-		}
-	}(resp.Body)
 }
 
 func (a *AISummarize) SaveLoginInfo() {
@@ -450,7 +382,7 @@ func (a *AISummarize) LoadLoginInfo() {
 	}
 }
 
-func (a *AISummarize) Summarize(videoData *VideoData, sumOnly bool) (string, []string) {
+func (a *AISummarize) Summarize(ctx context.Context, videoData *VideoData, sumOnly bool) (string, []string) {
 	if !a.Enabled {
 		return "", nil
 	}
@@ -466,21 +398,17 @@ func (a *AISummarize) Summarize(videoData *VideoData, sumOnly bool) (string, []s
 		"cid":    {videoData.Cid},
 		"up_mid": {videoData.Mid},
 	}
-	ctx, err := a.requireSummarize(api + params.Encode())
+	result, err := a.requireSummarize(ctx, api+params.Encode())
 	if err != nil {
-		return err.Error(), nil
+		log.Printf("Bili summary: %v", err)
+		return "获取视频 AI 总结失败", nil
 	}
-
-	if (*ctx)["code"].(float64) != 0 {
-		return "获取视频 AI 总结失败" + (*ctx)["message"].(string), nil
-	}
-
-	dataCode := int64((*ctx)["data"].(map[string]any)["code"].(float64))
+	dataCode := result.Code
 	if dataCode == -1 {
 		return "该视频可能内含敏感内容或其他异常，不支持 AI 总结", nil
 	}
 	if dataCode == 1 {
-		switch (*ctx)["data"].(map[string]any)["stid"].(string) {
+		switch result.Stid {
 		case "":
 			return "该视频未识别到语音，暂不支持 AI 总结", nil
 		case "0":
@@ -489,31 +417,9 @@ func (a *AISummarize) Summarize(videoData *VideoData, sumOnly bool) (string, []s
 			return "由于未知问题，无法获得该视频的 AI 总结", nil
 		}
 	}
-	if (*ctx)["data"].(map[string]any)["model_result"] == nil {
+	res := result.Model
+	if res == nil {
 		return "该视频的 AI 总结摘要为空", nil
-	}
-
-	var res struct {
-		ResultType int64  `json:"result_type"`
-		Summary    string `json:"summary"`
-		Outline    []struct {
-			Title       string `json:"title"`
-			PartOutline []struct {
-				TimeStamp int64  `json:"timestamp"`
-				Content   string `json:"content"`
-			} `json:"part_outline"`
-			TimeStamp int64 `json:"timestamp"`
-		} `json:"outline"`
-	}
-	jsonRes, err := json.Marshal((*ctx)["data"].(map[string]any)["model_result"])
-	if err != nil {
-		log.Printf("Model result marshal error: %v", err)
-		return "AI 总结摘要解析失败，详细信息见日志", nil
-	}
-	err = json.Unmarshal(jsonRes, &res)
-	if err != nil {
-		log.Printf("Model result unmarshal error: %v", err)
-		return "AI 总结摘要解析失败，详细信息见日志", nil
 	}
 
 	if sumOnly {
@@ -538,13 +444,28 @@ func (a *AISummarize) Summarize(videoData *VideoData, sumOnly bool) (string, []s
 	return "", sum
 }
 
-func (a *AISummarize) requireSummarize(url string) (*map[string]any, error) {
-	newUrlStr, err := signAndGenerateURL(url)
+type biliConclusion struct {
+	Code  int
+	Stid  string
+	Model *struct {
+		Summary string
+		Outline []struct {
+			Title       string
+			PartOutline []struct {
+				TimeStamp int64
+				Content   string
+			} `json:"part_outline"`
+		}
+	} `json:"model_result"`
+}
+
+func (a *AISummarize) requireSummarize(ctx context.Context, url string) (*biliConclusion, error) {
+	newUrlStr, err := signAndGenerateURL(ctx, url)
 	if err != nil {
 		log.Printf("Error: %s", err)
 		return nil, err
 	}
-	req, err := http.NewRequest("GET", newUrlStr, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", newUrlStr, nil)
 	if err != nil {
 		log.Printf("Error: %s", err)
 		return nil, err
@@ -564,26 +485,15 @@ func (a *AISummarize) requireSummarize(url string) (*map[string]any, error) {
 		log.Printf("Request failed: %s", err)
 		return nil, err
 	}
-	defer func(Body io.ReadCloser) {
-		err = Body.Close()
-		if err != nil {
-			fmt.Printf("Failed to close response body: %s", err)
-		}
-	}(response.Body)
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		log.Printf("Failed to read response: %s", err)
+	defer response.Body.Close()
+	var data biliAPIResponse[biliConclusion]
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&data); err != nil {
 		return nil, err
 	}
-
-	var i any
-	err = json.Unmarshal(body, &i)
-	if err != nil {
-		log.Printf("Failed to unmarshal response: %s", err)
-		return nil, err
+	if response.StatusCode != http.StatusOK || data.Code != 0 {
+		return nil, fmt.Errorf("Bilibili summary failed (HTTP %d, code %d)", response.StatusCode, data.Code)
 	}
-	ctx := i.(map[string]any)
-	return &ctx, nil
+	return &data.Data, nil
 }
 
 func (*AISummarize) timestampToString(timestamp int64) string {
@@ -596,64 +506,49 @@ func (*AISummarize) timestampToString(timestamp int64) string {
 	return fmt.Sprintf("%02d:%02d:%02d", hour, minute, second)
 }
 
-func (v *VideoData) ToArrayMessage() []cqcode.ArrayMessage {
-	var messageArray []cqcode.ArrayMessage
-	messageArray = append(messageArray, *cqcode.Image(v.ThumbnailUrl + "\n"))
-	messageArray = append(messageArray, *cqcode.Text("av" + v.Aid + "\n"))
-	messageArray = append(messageArray, *cqcode.Text(v.Title + "\n"))
-	messageArray = append(messageArray, *cqcode.Text("UP: " + v.Author + "\n"))
-	messageArray = append(messageArray, *cqcode.Text("播放: " + v.Playtime + "	弹幕: " + v.Danmaku + "\n"))
-	messageArray = append(messageArray, *cqcode.Text(v.Url + "\n\n"))
+func (v *VideoData) Segments() []bot.Segment {
+	var messageArray []bot.Segment
+	if thumbnail := strings.TrimSpace(v.ThumbnailUrl); thumbnail != "" {
+		messageArray = append(messageArray, bot.Image(thumbnail))
+	}
+	messageArray = append(messageArray, bot.Text("av"+v.Aid+"\n"))
+	messageArray = append(messageArray, bot.Text(v.Title+"\n"))
+	messageArray = append(messageArray, bot.Text("UP: "+v.Author+"\n"))
+	messageArray = append(messageArray, bot.Text("播放: "+v.Playtime+"	弹幕: "+v.Danmaku+"\n"))
+	messageArray = append(messageArray, bot.Text(v.Url+"\n\n"))
 	if v.Summary != "" {
-		messageArray = append(messageArray, *cqcode.Text(v.Summary))
+		messageArray = append(messageArray, bot.Text(v.Summary))
 	}
 	return messageArray
 }
 
-func (l *LiveData) ToArrayMessage() []cqcode.ArrayMessage {
-	var messageArray []cqcode.ArrayMessage
+func (l *LiveData) Segments() []bot.Segment {
+	var messageArray []bot.Segment
 	if l.ThumbnailUrl != "" {
-		messageArray = append(messageArray, *cqcode.Image(l.ThumbnailUrl))
+		messageArray = append(messageArray, bot.Image(l.ThumbnailUrl))
 	}
-	messageArray = append(messageArray, *cqcode.Text(l.Title + "\n"))
+	messageArray = append(messageArray, bot.Text(l.Title+"\n"))
 	if l.User != "" {
-		messageArray = append(messageArray, *cqcode.Text("主播: " + l.User + "\n"))
+		messageArray = append(messageArray, bot.Text("主播: "+l.User+"\n"))
 	}
-	messageArray = append(messageArray, *cqcode.Text(l.RoomId + "\n"))
-	messageArray = append(messageArray, *cqcode.Text("分区: " + l.AreaName + "\n"))
-	messageArray = append(messageArray, *cqcode.Text(l.Status + "\n"))
-	messageArray = append(messageArray, *cqcode.Text(l.Url))
+	messageArray = append(messageArray, bot.Text(l.RoomId+"\n"))
+	messageArray = append(messageArray, bot.Text("分区: "+l.AreaName+"\n"))
+	messageArray = append(messageArray, bot.Text(l.Status+"\n"))
+	messageArray = append(messageArray, bot.Text(l.Url))
 	return messageArray
 }
 
 // Wbi
-func signAndGenerateURL(urlStr string) (string, error) {
+func signAndGenerateURL(ctx context.Context, urlStr string) (string, error) {
 	u, err := url.Parse(urlStr)
 	if err != nil {
 		return "", err
 	}
-	err = Sign(u)
+	err = wbiKeys.Sign(ctx, u)
 	if err != nil {
 		return "", fmt.Errorf("sign error: %w", err)
 	}
 	return u.String(), nil
-}
-
-// Sign 为链接签名
-func Sign(u *url.URL) error {
-	return wbiKeys.Sign(u)
-}
-
-// Update 无视过期时间更新
-func Update() error {
-	return wbiKeys.Update()
-}
-
-func Get() (wk WbiKeys, err error) {
-	if err = wk.update(false); err != nil {
-		return WbiKeys{}, err
-	}
-	return wbiKeys, nil
 }
 
 var wbiKeys WbiKeys
@@ -666,8 +561,8 @@ type WbiKeys struct {
 }
 
 // Sign 为链接签名
-func (wk *WbiKeys) Sign(u *url.URL) (err error) {
-	if err = wk.update(false); err != nil {
+func (wk *WbiKeys) Sign(ctx context.Context, u *url.URL) (err error) {
+	if err = wk.update(ctx); err != nil {
 		return err
 	}
 
@@ -685,19 +580,18 @@ func (wk *WbiKeys) Sign(u *url.URL) (err error) {
 	return nil
 }
 
-// Update 无视过期时间更新
-func (wk *WbiKeys) Update() (err error) {
-	return wk.update(true)
-}
-
 // update 按需更新
-func (wk *WbiKeys) update(purge bool) error {
-	if !purge && time.Since(wk.lastUpdateTime) < time.Hour {
+func (wk *WbiKeys) update(ctx context.Context) error {
+	if time.Since(wk.lastUpdateTime) < time.Hour {
 		return nil
 	}
 
 	// 测试下来不用修改 header 也能过
-	resp, err := http.Get("https://api.bilibili.com/x/web-interface/nav")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com/x/web-interface/nav", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := essentials.HTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -707,7 +601,7 @@ func (wk *WbiKeys) update(purge bool) error {
 			log.Printf("failed to close response body: %s", err)
 		}
 	}(resp.Body)
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return err
 	}
@@ -736,11 +630,14 @@ func (wk *WbiKeys) update(purge bool) error {
 	subPng := subParts[len(subParts)-1]
 
 	// 7cd084941338484aae1ad9425b84077c
-	wbiKeys.Img = strings.TrimSuffix(imgPng, ".png")
-	wbiKeys.Sub = strings.TrimSuffix(subPng, ".png")
+	wk.Img = strings.TrimSuffix(imgPng, ".png")
+	wk.Sub = strings.TrimSuffix(subPng, ".png")
 
-	wbiKeys.mixin()
-	wbiKeys.lastUpdateTime = time.Now()
+	if len(wk.Img+wk.Sub) < 64 {
+		return fmt.Errorf("incomplete WBI data")
+	}
+	wk.mixin()
+	wk.lastUpdateTime = time.Now()
 	return nil
 }
 
