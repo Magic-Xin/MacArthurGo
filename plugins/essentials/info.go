@@ -19,6 +19,7 @@ type LoginInfo struct {
 	ctx        context.Context
 	groupReady chan struct{}
 	readyOnce  sync.Once
+	retry      chan struct{}
 	NickName   string
 	UserId     string
 	FriendList []Friend
@@ -59,6 +60,7 @@ func (l *LoginInfo) Start(ctx context.Context, send chan<- []byte) {
 	l.ensureStateLocked()
 	l.ctx = ctx
 	l.send = send
+	l.retry = make(chan struct{}, 1)
 	l.mu.Unlock()
 	go SchedulerRequireUpdate(ctx, l)
 }
@@ -122,12 +124,19 @@ func (l *LoginInfo) ReceiveMessage(messageStruct *structs.MessageStruct, send ch
 
 func (l *LoginInfo) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, send chan<- []byte) {
 	if echoMessageStruct.Status != "ok" {
+		switch echoMessageStruct.Echo {
+		case "info", "friendList", "groupList":
+			// The event socket can be ready before the account has logged in.
+			select {
+			case l.retry <- struct{}{}:
+			default:
+			}
+		}
 		return
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.ensureStateLocked()
-
+	notify := false
 	sendStruct := structs.MessageStruct{
 		MessageType: "private",
 		UserId:      base.Config.Admin,
@@ -138,10 +147,8 @@ func (l *LoginInfo) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, se
 		data := echoMessageStruct.Data
 		l.NickName, l.UserId = data.Nickname, strconv.FormatInt(data.UserId, 10)
 		log.Printf("Get account nickname: %s, id: %s", l.NickName, l.UserId)
-		if !l.IsOnline {
-			send <- SendMsg(&sendStruct, "MacArthurGo 已上线", nil, false, false, "")
-			l.IsOnline = true
-		}
+		notify = !l.IsOnline && base.Config.Admin > 0
+		l.IsOnline = true
 		l.UpdateTime[0] = time.Now().Unix()
 	case "friendList":
 		data := echoMessageStruct.DataArray
@@ -155,7 +162,6 @@ func (l *LoginInfo) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, se
 		}
 
 		log.Printf("Get friend list count: %d", len(l.FriendList))
-		//send <- SendMsg(&sendStruct, fmt.Sprintf("好友列表加载成功，好友数量: %d", friendCount), nil, false, false, "")
 		l.UpdateTime[1] = time.Now().Unix()
 	case "groupList":
 		data := echoMessageStruct.DataArray
@@ -170,9 +176,12 @@ func (l *LoginInfo) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, se
 		}
 
 		log.Printf("Get group list count: %d", len(l.GroupList))
-		//send <- SendMsg(&sendStruct, fmt.Sprintf("群组列表加载成功，群组数量: %d", groupCount), nil, false, false, "")
 		l.UpdateTime[2] = time.Now().Unix()
 		l.readyOnce.Do(func() { close(l.groupReady) })
+	}
+	l.mu.Unlock()
+	if notify {
+		send <- SendMsg(&sendStruct, "MacArthurGo 已上线", nil, false, false, "")
 	}
 }
 
@@ -210,19 +219,28 @@ func (l *LoginInfo) RequireUpdate() {
 }
 
 func SchedulerRequireUpdate(ctx context.Context, l *LoginInfo) {
-	l.RequireUpdate()
-
 	location, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
 		location = time.FixedZone("Asia/Shanghai", 8*60*60)
 	}
+	var retry <-chan time.Time
 	for {
 		timer := time.NewTimer(untilNextMidnight(location))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-l.retry:
+			timer.Stop()
+			if retry == nil {
+				retry = time.After(time.Minute)
+			}
+		case <-retry:
+			timer.Stop()
+			retry = nil
+			l.RequireUpdate()
 		case <-timer.C:
+			retry = nil
 			l.RequireUpdate()
 		}
 	}
@@ -280,4 +298,16 @@ func (l *LoginInfo) ensureStateLocked() {
 		copy(updateTime, l.UpdateTime)
 		l.UpdateTime = updateTime
 	}
+}
+
+// ForwardSender uses the event identity even if the login request is pending.
+func (l *LoginInfo) ForwardSender(self int64) (string, string) {
+	id, name := l.Account()
+	if self > 0 && id != strconv.FormatInt(self, 10) {
+		id, name = strconv.FormatInt(self, 10), ""
+	}
+	if name == "" {
+		name = "MacArthurGo"
+	}
+	return id, name
 }

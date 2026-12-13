@@ -3,7 +3,6 @@ package plugins
 import (
 	"MacArthurGo/base"
 	"MacArthurGo/internal/jmcomic"
-	"MacArthurGo/internal/napcatstream"
 	"MacArthurGo/plugins/essentials"
 	"MacArthurGo/structs"
 	"context"
@@ -11,17 +10,12 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strconv"
-	"strings"
+	"path"
+	"path/filepath"
 	"sync"
 	"time"
 
 	jmapi "github.com/laoin114514/jmapi"
-)
-
-const (
-	jmStreamEchoPrefix = "jmStream:"
-	jmUploadEchoPrefix = "jmUpload:"
 )
 
 type JM struct {
@@ -37,24 +31,24 @@ type JM struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	pendingMu sync.Mutex
-	pending   map[string]*jmPendingUpload
+	upload    FileUploader
+	serverDir string
+	dataDir   string
 }
 
-type jmPendingUpload struct {
-	mu sync.Mutex
-
-	message      structs.MessageStruct
-	workDir      string
-	upload       *napcatstream.Upload
-	nextChunk    int
-	completeSent bool
-	finalSent    bool
-	timer        *time.Timer
+// FileUploader consumes the file before returning. The caller owns cleanup.
+type FileUploader interface {
+	Upload(context.Context, *structs.MessageStruct, string, string) error
 }
 
-func registerJM() error {
+func registerJM(upload FileUploader) error {
 	config := base.Config.Plugins.JM
+	if config.Enable && upload == nil {
+		return errors.New("JM requires a file uploader")
+	}
+	if config.DataDir == "" {
+		config.DataDir = "data/jm"
+	}
 	service, err := jmcomic.NewService(jmcomic.Options{
 		DataDir:        config.DataDir,
 		Timeout:        time.Duration(config.TimeoutSeconds) * time.Second,
@@ -71,12 +65,14 @@ func registerJM() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	handler := &JM{
-		service:  service,
-		password: config.PDFPassword,
-		jobs:     make(chan struct{}, maxJobs),
-		ctx:      ctx,
-		cancel:   cancel,
-		pending:  make(map[string]*jmPendingUpload),
+		service:   service,
+		password:  config.PDFPassword,
+		jobs:      make(chan struct{}, maxJobs),
+		ctx:       ctx,
+		cancel:    cancel,
+		upload:    upload,
+		dataDir:   config.DataDir,
+		serverDir: config.ServerDataDir,
 	}
 	return essentials.Register(&essentials.Plugin{
 		Name:    "JM 本子下载",
@@ -107,7 +103,7 @@ func (j *JM) Stop() error {
 	j.jobMu.Unlock()
 
 	j.wg.Wait()
-	j.cleanupPendingUploads()
+
 	return nil
 }
 
@@ -141,29 +137,7 @@ func (j *JM) ReceiveMessage(message *structs.MessageStruct, send chan<- []byte) 
 	go j.runJob(request, origin, send)
 }
 
-func (j *JM) ReceiveEcho(echo *structs.EchoMessageStruct, send chan<- []byte) {
-	if echo == nil {
-		return
-	}
-	if strings.HasPrefix(echo.Echo, jmStreamEchoPrefix) {
-		j.receiveStreamEcho(echo, send)
-		return
-	}
-	if !strings.HasPrefix(echo.Echo, jmUploadEchoPrefix) {
-		return
-	}
-	streamID := strings.TrimPrefix(echo.Echo, jmUploadEchoPrefix)
-	pending, ok := j.takePendingUpload(streamID)
-	if !ok {
-		return
-	}
-	if err := os.RemoveAll(pending.workDir); err != nil {
-		log.Printf("JM remove uploaded work directory: %v", err)
-	}
-	if echo.Status != "ok" {
-		j.send(j.currentContext(), send, essentials.SendMsg(&pending.message, "JM PDF 上传失败："+echoError(echo), nil, false, true, ""))
-	}
-}
+func (*JM) ReceiveEcho(*structs.EchoMessageStruct, chan<- []byte) {}
 
 func (j *JM) runJob(request jmcomic.Request, origin structs.MessageStruct, send chan<- []byte) {
 	defer j.finishJob()
@@ -200,140 +174,44 @@ func (j *JM) runJob(request jmcomic.Request, origin structs.MessageStruct, send 
 		j.reportJobError(ctx, send, &origin, request, err)
 		return
 	}
-	if ctx.Err() != nil {
-		_ = os.RemoveAll(result.WorkDir)
-		return
-	}
-
-	upload, err := napcatstream.NewUpload(result.Path, result.UploadName, 0)
-	if err != nil {
-		_ = os.RemoveAll(result.WorkDir)
-		j.reportJobError(ctx, send, &origin, request, fmt.Errorf("prepare NapCat stream upload: %w", err))
-		return
-	}
-	pending := j.addPendingUpload(origin, result.WorkDir, upload)
-	message := fmt.Sprintf("PDF 已生成，共 %d 页，正在通过文件流上传。\n打开密码：%s", result.PageCount, j.password)
-	j.send(ctx, send, essentials.SendMsg(&origin, message, nil, false, true, ""))
-	if err := j.sendStreamChunk(ctx, send, pending, 0); err != nil {
-		j.failPendingUpload(send, upload.ID, err)
-	}
-}
-
-func (j *JM) receiveStreamEcho(echo *structs.EchoMessageStruct, send chan<- []byte) {
-	streamID, step, ok := strings.Cut(strings.TrimPrefix(echo.Echo, jmStreamEchoPrefix), ":")
-	if !ok || streamID == "" || step == "" {
-		return
-	}
-	pending, ok := j.pendingUpload(streamID)
-	if !ok {
-		return
-	}
-	if echo.Status != "ok" {
-		j.failPendingUpload(send, streamID, fmt.Errorf("NapCat stream action failed: %s", echoError(echo)))
-		return
-	}
-	if echo.Data.StreamID != "" && echo.Data.StreamID != streamID {
-		j.failPendingUpload(send, streamID, fmt.Errorf("NapCat returned stream ID %q, want %q", echo.Data.StreamID, streamID))
-		return
-	}
-	if step == "complete" {
-		j.receiveStreamComplete(echo, send, pending)
-		return
-	}
-	chunkIndex, err := strconv.Atoi(step)
-	if err != nil {
-		return
-	}
-
-	pending.mu.Lock()
-	if pending.completeSent || pending.finalSent || chunkIndex != pending.nextChunk {
-		pending.mu.Unlock()
-		return
-	}
-	pending.nextChunk++
-	nextChunk := pending.nextChunk
-	sendComplete := nextChunk == pending.upload.TotalChunks
-	if sendComplete {
-		pending.completeSent = true
-	}
-	pending.mu.Unlock()
-
-	ctx := j.currentContext()
-	if sendComplete {
-		echoID := jmStreamEchoPrefix + streamID + ":complete"
-		j.send(ctx, send, essentials.SendAction("upload_file_stream", pending.upload.Complete(), echoID))
-		return
-	}
-	if err := j.sendStreamChunk(ctx, send, pending, nextChunk); err != nil {
-		j.failPendingUpload(send, streamID, err)
-	}
-}
-
-func (j *JM) receiveStreamComplete(echo *structs.EchoMessageStruct, send chan<- []byte, pending *jmPendingUpload) {
-	if echo.Data.Status != "file_complete" || strings.TrimSpace(echo.Data.FilePath) == "" {
-		j.failPendingUpload(send, pending.upload.ID, fmt.Errorf("NapCat did not return a completed stream file: %s", echoError(echo)))
-		return
-	}
-	if echo.Data.FileSize != 0 && echo.Data.FileSize != pending.upload.Size {
-		j.failPendingUpload(send, pending.upload.ID, fmt.Errorf("NapCat stream size is %d, want %d", echo.Data.FileSize, pending.upload.Size))
-		return
-	}
-	if echo.Data.SHA256 != "" && !strings.EqualFold(echo.Data.SHA256, pending.upload.SHA256) {
-		j.failPendingUpload(send, pending.upload.ID, errors.New("NapCat stream SHA-256 mismatch"))
-		return
-	}
-
-	pending.mu.Lock()
-	if !pending.completeSent || pending.finalSent {
-		pending.mu.Unlock()
-		return
-	}
-	pending.finalSent = true
-	pending.mu.Unlock()
-
-	echoID := jmUploadEchoPrefix + pending.upload.ID
-	j.send(j.currentContext(), send, essentials.SendFileWithEcho(&pending.message, echo.Data.FilePath, pending.upload.Filename, echoID))
-}
-
-func (j *JM) sendStreamChunk(ctx context.Context, send chan<- []byte, pending *jmPendingUpload, chunkIndex int) error {
-	params, err := pending.upload.Chunk(chunkIndex)
-	if err != nil {
-		return err
-	}
-	echo := jmStreamEchoPrefix + pending.upload.ID + ":" + strconv.Itoa(chunkIndex)
-	j.send(ctx, send, essentials.SendAction("upload_file_stream", params, echo))
-	return nil
-}
-
-func (j *JM) failPendingUpload(send chan<- []byte, streamID string, err error) {
-	pending, ok := j.takePendingUpload(streamID)
-	if !ok {
-		return
-	}
-	if removeErr := os.RemoveAll(pending.workDir); removeErr != nil {
-		log.Printf("JM remove failed stream work directory: %v", removeErr)
-	}
-	log.Printf("JM stream upload %s failed: %v", streamID, err)
-	message := []rune(err.Error())
-	if len(message) > 200 {
-		message = append(message[:200], '…')
-	}
-	j.send(j.currentContext(), send, essentials.SendMsg(&pending.message, "JM PDF 上传失败："+string(message), nil, false, true, ""))
-}
-
-func echoError(echo *structs.EchoMessageStruct) string {
-	if echo == nil {
-		return "未知错误"
-	}
-	for _, value := range []string{echo.Wording, echo.Message, echo.Data.Status} {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
+	defer func() {
+		if err := os.RemoveAll(result.WorkDir); err != nil {
+			log.Printf("JM cleanup: %v", err)
 		}
+	}()
+	if ctx.Err() != nil {
+		return
 	}
-	if echo.Retcode != 0 {
-		return fmt.Sprintf("retcode %d", echo.Retcode)
+	remote, err := uploadPath(j.dataDir, j.serverDir, result.Path)
+	if err != nil {
+		j.reportJobError(ctx, send, &origin, request, err)
+		return
 	}
-	return "未知错误"
+	status := fmt.Sprintf("PDF 已生成，共 %d 页，正在上传。\n打开密码：%s", result.PageCount, j.password)
+	j.send(ctx, send, essentials.SendMsg(&origin, status, nil, false, true, ""))
+	if err := j.upload.Upload(ctx, &origin, remote, result.UploadName); err != nil && ctx.Err() == nil {
+		log.Printf("JM upload: %v", err)
+		j.send(ctx, send, essentials.SendMsg(&origin, "PDF 上传未确认，请检查文件是否送达", nil, false, true, ""))
+	}
+}
+
+func uploadPath(local, remote, file string) (string, error) {
+	root, err := filepath.Abs(local)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, file)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("file outside JM directory")
+	}
+	if remote == "" {
+		remote = filepath.ToSlash(root)
+	}
+	remote, err = base.ServerDirectory(remote)
+	if err != nil {
+		return "", err
+	}
+	return path.Join(remote, filepath.ToSlash(rel)), nil
 }
 
 func (j *JM) reportJobError(ctx context.Context, send chan<- []byte, origin *structs.MessageStruct, request jmcomic.Request, err error) {
@@ -384,59 +262,6 @@ func (j *JM) send(ctx context.Context, send chan<- []byte, payload []byte) {
 	select {
 	case send <- payload:
 	case <-ctx.Done():
-	}
-}
-
-func (j *JM) addPendingUpload(message structs.MessageStruct, workDir string, upload *napcatstream.Upload) *jmPendingUpload {
-	pending := &jmPendingUpload{message: message, workDir: workDir, upload: upload}
-	j.pendingMu.Lock()
-	j.pending[upload.ID] = pending
-	pending.timer = time.AfterFunc(time.Hour, func() {
-		expired, ok := j.takePendingUpload(upload.ID)
-		if !ok {
-			return
-		}
-		if err := os.RemoveAll(expired.workDir); err != nil {
-			log.Printf("JM remove expired work directory: %v", err)
-		}
-	})
-	j.pendingMu.Unlock()
-	return pending
-}
-
-func (j *JM) pendingUpload(streamID string) (*jmPendingUpload, bool) {
-	j.pendingMu.Lock()
-	defer j.pendingMu.Unlock()
-	pending, ok := j.pending[streamID]
-	return pending, ok
-}
-
-func (j *JM) takePendingUpload(streamID string) (*jmPendingUpload, bool) {
-	j.pendingMu.Lock()
-	defer j.pendingMu.Unlock()
-	pending, ok := j.pending[streamID]
-	if !ok {
-		return nil, false
-	}
-	delete(j.pending, streamID)
-	if pending.timer != nil {
-		pending.timer.Stop()
-	}
-	return pending, true
-}
-
-func (j *JM) cleanupPendingUploads() {
-	j.pendingMu.Lock()
-	pending := j.pending
-	j.pending = make(map[string]*jmPendingUpload)
-	j.pendingMu.Unlock()
-	for _, upload := range pending {
-		if upload.timer != nil {
-			upload.timer.Stop()
-		}
-		if err := os.RemoveAll(upload.workDir); err != nil {
-			log.Printf("JM remove pending work directory: %v", err)
-		}
 	}
 }
 

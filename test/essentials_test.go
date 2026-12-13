@@ -175,8 +175,8 @@ func TestRegisterAll_ExplicitStartup(t *testing.T) {
 			t.Fatalf("RegisterAll() error = %v", err)
 		}
 		t.Cleanup(essentials.StopPlugins)
-		if got := essentials.PluginCount(); got != 16 {
-			t.Fatalf("PluginCount() = %d, want 16", got)
+		if got := essentials.PluginCount(); got != 15 {
+			t.Fatalf("PluginCount() = %d, want 15", got)
 		}
 		return
 	}

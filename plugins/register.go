@@ -8,7 +8,9 @@ import (
 // RegisterAll constructs plugins after configuration and infrastructure are
 // ready. This replaces package init side effects with an observable startup
 // phase that can fail cleanly.
-func RegisterAll() error {
+func RegisterAll() error { return RegisterWithUploader(nil) }
+
+func RegisterWithUploader(uploader FileUploader) error {
 	if err := essentials.RegisterBuiltins(); err != nil {
 		return err
 	}
@@ -22,8 +24,7 @@ func RegisterAll() error {
 		{name: "corpus", fn: registerCorpus},
 		{name: "dailyWaifu", fn: registerDailyWaifu},
 		{name: "groupSummary", fn: registerGroupSummary},
-		{name: "jm", fn: registerJM},
-		{name: "music", fn: registerMusic},
+		{name: "jm", fn: func() error { return registerJM(uploader) }},
 		{name: "originPic", fn: registerOriginPic},
 		{name: "picSearch", fn: registerPicSearch},
 		{name: "poke", fn: registerPoke},

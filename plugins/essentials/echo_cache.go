@@ -11,6 +11,7 @@ import (
 type EchoCache struct {
 	Value           structs.MessageStruct
 	Time            int64
+	History         []byte
 	FallbackText    string
 	FallbackMessage []cqcode.ArrayMessage
 }

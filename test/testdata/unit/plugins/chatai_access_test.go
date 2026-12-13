@@ -17,7 +17,7 @@ import (
 func useChatTestConfig(t *testing.T) *base.Configuration {
 	t.Helper()
 	previous := base.Config
-	cfg := &base.Configuration{Admin: 1, Address: "ws://localhost:3001", ConfigPath: filepath.Join(t.TempDir(), "config.json")}
+	cfg := &base.Configuration{Admin: 1, Address: "http://localhost:3001", ConfigPath: filepath.Join(t.TempDir(), "config.json")}
 	cfg.Plugins.ChatAI.GroupWhitelist = []int64{}
 	cfg.Plugins.ChatAI.UserWhitelist = []int64{}
 	base.Config = cfg

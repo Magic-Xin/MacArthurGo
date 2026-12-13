@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -72,13 +73,11 @@ type Configuration struct {
 			Enable bool     `json:"enable"`
 			Args   []string `json:"args"`
 		} `json:"roll"`
-		Music struct {
-			Enable bool `json:"enable"`
-		} `json:"music"`
 		JM struct {
 			Enable            bool   `json:"enable"`
 			PDFPassword       string `json:"pdfPassword"`
 			DataDir           string `json:"dataDir"`
+			ServerDataDir     string `json:"serverDataDir,omitempty"`
 			TimeoutSeconds    int    `json:"timeoutSeconds"`
 			RetryTimes        int    `json:"retryTimes"`
 			ImageWorkers      int    `json:"imageWorkers"`
@@ -133,6 +132,7 @@ type Configuration struct {
 			DataDir string `json:"dataDir"`
 		} `json:"groupSummary"`
 		ChatAI struct {
+			HistoryHours   int     `json:"historyHours"`
 			Enable         bool    `json:"enable"`
 			GroupWhitelist []int64 `json:"groupWhitelist"`
 			UserWhitelist  []int64 `json:"userWhitelist"`
@@ -187,6 +187,7 @@ func LoadConfig(configPath string) error {
 	defer f.Close()
 
 	var loaded Configuration
+	loaded.Plugins.ChatAI.HistoryHours = 24
 	loaded.Plugins.PicSearch.SoutuBot.SimilarityThreshold = defaultSoutuBotSimilarityThreshold
 	decoder := json.NewDecoder(f)
 	if err := decoder.Decode(&loaded); err != nil {
@@ -223,6 +224,19 @@ func ensureJSONEOF(decoder *json.Decoder) error {
 	return errors.New("multiple JSON values are not allowed")
 }
 
+// ServerDirectory normalizes a shared directory for a file URI on the
+// Milky host, which may use a different OS from this process.
+func ServerDirectory(dir string) (string, error) {
+	dir = strings.ReplaceAll(dir, "\\", "/")
+	if len(dir) >= 3 && dir[1:3] == ":/" && (dir[0] >= 'A' && dir[0] <= 'Z' || dir[0] >= 'a' && dir[0] <= 'z') {
+		dir = "/" + dir
+	}
+	if !path.IsAbs(dir) || strings.ContainsRune(dir, 0) {
+		return "", errors.New("plugins.jm.serverDataDir must be absolute")
+	}
+	return path.Clean(dir), nil
+}
+
 // Validate catches invalid settings before background workers start.
 func (c *Configuration) Validate() error {
 	address := strings.TrimSpace(c.Address)
@@ -230,8 +244,8 @@ func (c *Configuration) Validate() error {
 		return errors.New("address is required")
 	}
 	parsed, err := url.Parse(address)
-	if err != nil || (parsed.Scheme != "ws" && parsed.Scheme != "wss") || parsed.Host == "" {
-		return fmt.Errorf("address must be a valid ws:// or wss:// URL")
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || address != c.Address {
+		return fmt.Errorf("address must be a Milky http:// or https:// base URL without credentials, query or fragment")
 	}
 	if c.UpdateInterval < 0 {
 		return errors.New("updateInterval cannot be negative")
@@ -254,8 +268,16 @@ func (c *Configuration) Validate() error {
 	if c.Plugins.PicSearch.GoogleLens.TimeoutSeconds < 0 {
 		return errors.New("plugins.picSearch.googleLens.timeoutSeconds cannot be negative")
 	}
+	if h := c.Plugins.ChatAI.HistoryHours; h < 0 || h > 8760 {
+		return errors.New("plugins.chatAI.historyHours must be between 0 and 8760")
+	}
 	if c.Plugins.JM.Enable && strings.TrimSpace(c.Plugins.JM.PDFPassword) == "" {
 		return errors.New("plugins.jm.pdfPassword is required when the plugin is enabled")
+	}
+	if dir := c.Plugins.JM.ServerDataDir; dir != "" {
+		if _, err := ServerDirectory(dir); err != nil {
+			return err
+		}
 	}
 	if c.Plugins.JM.TimeoutSeconds < 0 {
 		return errors.New("plugins.jm.timeoutSeconds cannot be negative")

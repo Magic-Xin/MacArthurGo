@@ -11,13 +11,11 @@ import (
 	"sync"
 )
 
-// MessageFactory decodes one OneBot event and fans it out to enabled plugins.
-// It returns as soon as those handlers finish; the previous implementation
-// kept every event goroutine alive for a fixed 60 seconds.
+// MessageFactory dispatches normalized messages and local HTTP results to plugins.
 func MessageFactory(msg []byte, send chan<- []byte) error {
 	var event structs.MessageStruct
 	if err := json.Unmarshal(msg, &event); err != nil {
-		return fmt.Errorf("decode OneBot event: %w", err)
+		return fmt.Errorf("decode plugin event: %w", err)
 	}
 
 	plugins := essentials.Plugins()
@@ -40,10 +38,7 @@ func MessageFactory(msg []byte, send chan<- []byte) error {
 	return nil
 }
 
-// isMessageEvent distinguishes actual OneBot message events from action
-// responses. Action responses also have a top-level "message" status field,
-// which must never be routed through user-message filtering before their echo
-// is dispatched.
+// The status text of an action result must never trigger a chat command.
 func isMessageEvent(event *structs.MessageStruct) bool {
 	if event == nil || event.Message == nil {
 		return false
@@ -51,8 +46,6 @@ func isMessageEvent(event *structs.MessageStruct) bool {
 	if event.PostType == "message" {
 		return true
 	}
-	// Some OneBot implementations omit post_type but still provide the
-	// protocol-required private/group message_type.
 	return event.PostType == "" && (event.MessageType == "private" || event.MessageType == "group")
 }
 
@@ -77,7 +70,7 @@ func decodeEcho(msg []byte) (*structs.EchoMessageStruct, error) {
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(msg, &envelope); err != nil {
-		return nil, fmt.Errorf("decode OneBot echo: %w", err)
+		return nil, fmt.Errorf("decode plugin result: %w", err)
 	}
 	if err := json.Unmarshal(msg, &echo); err == nil {
 		echo.RawData = envelope.Data
@@ -86,7 +79,7 @@ func decodeEcho(msg []byte) (*structs.EchoMessageStruct, error) {
 
 	var array structs.EchoMessageArrayStruct
 	if err := json.Unmarshal(msg, &array); err != nil {
-		return nil, fmt.Errorf("decode OneBot echo: %w", err)
+		return nil, fmt.Errorf("decode plugin result: %w", err)
 	}
 	echo.DataArray = array.Data
 	echo.Echo = array.Echo

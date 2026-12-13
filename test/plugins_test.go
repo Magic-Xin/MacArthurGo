@@ -168,26 +168,6 @@ func TestBiliURLMatchers(t *testing.T) {
 	}
 }
 
-func TestMusicURLMatchers(t *testing.T) {
-	tests := []struct {
-		name  string
-		match func(string) (string, bool)
-		input string
-		want  string
-	}{
-		{name: "netease mobile", match: urlmatch.NeteaseMobileSongID, input: "https://y.music.163.com/m/song/12345", want: "12345"},
-		{name: "message id", match: urlmatch.MusicQueryID, input: "https://music.163.com/song?id=67890&foo=bar", want: "67890"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := test.match(test.input)
-			if !ok || got != test.want {
-				t.Fatalf("match = %q, %v; want %q, true", got, ok, test.want)
-			}
-		})
-	}
-}
-
 func groupMemberListEcho(t *testing.T, groupID int64, userIDs ...int64) *structs.EchoMessageStruct {
 	t.Helper()
 

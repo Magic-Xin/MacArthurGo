@@ -18,6 +18,7 @@ import (
 )
 
 type ChatAI struct {
+	historyTTL   time.Duration
 	ChatGPT      *chatai.ChatGPT
 	QWen         *chatai.QWen
 	Gemini       *chatai.Gemini
@@ -89,7 +90,14 @@ func registerChatAI() error {
 		}
 	}
 
+	ttl := time.Duration(base.Config.Plugins.ChatAI.HistoryHours) * time.Hour
+	if base.Config.Plugins.ChatAI.Enable && ttl > 0 {
+		if err := essentials.InitConversations(); err != nil {
+			return err
+		}
+	}
 	chatAI := ChatAI{
+		historyTTL:   ttl,
 		ChatGPT:      &chatGPT,
 		QWen:         &qWen,
 		Gemini:       &gemini,
@@ -256,13 +264,7 @@ func (c *ChatAI) sendChatResponseWithHistory(message *structs.MessageStruct, res
 		}
 	}
 	if (message.MessageType == "group" && c.groupForward) || forceForward {
-		botID, botName := essentials.Info.Account()
-		if botID == "" {
-			botID = strconv.FormatInt(message.SelfId, 10)
-		}
-		if botName == "" {
-			botName = botID
-		}
+		botID, botName := essentials.Info.ForwardSender(message.SelfId)
 		nodes := make([]structs.ForwardNode, 0, len(texts)+len(quoted)+1)
 		for _, source := range append(quoted, message) {
 			if source == nil {
@@ -287,9 +289,12 @@ func (c *ChatAI) sendChatResponseWithHistory(message *structs.MessageStruct, res
 		}
 		echo := fmt.Sprintf("geminiforward|%d|%d", message.MessageId, chatActionSequence.Add(1))
 		entry := essentials.EchoCache{
-			Value:        structs.MessageStruct{MessageType: message.MessageType, GroupId: message.GroupId, UserId: message.UserId, MessageId: message.MessageId},
+			Value:        structs.MessageStruct{SelfId: message.SelfId, MessageType: message.MessageType, GroupId: message.GroupId, UserId: message.UserId, MessageId: message.MessageId},
 			Time:         time.Now().Unix(),
 			FallbackText: strings.Join(texts, "\n\n"),
+		}
+		if c.historyTTL > 0 {
+			entry.History = historySnapshot(nodes)
 		}
 		if hasImages {
 			entry.FallbackMessage = segments
@@ -356,10 +361,19 @@ func chatQuotedSource(echo *structs.EchoMessageStruct) *structs.MessageStruct {
 
 func (c *ChatAI) receiveChatForwardEcho(echo *structs.EchoMessageStruct, send chan<- []byte) {
 	failed := echo.Status == "failed" || (echo.Retcode != 0 && echo.Status != "async")
+	if echo.Status == "unknown" {
+		essentials.TakeCache(echo.Echo)
+		return
+	}
 	if !failed && echo.Status != "ok" {
 		return
 	}
 	entry, ok := essentials.TakeCache(echo.Echo)
+	if ok && !failed && echo.Data.MessageId > 0 && len(entry.History) > 0 && entry.Value.SelfId > 0 {
+		if err := essentials.SaveConversation(conversationRef(&entry.Value, echo.Data.MessageId), entry.History); err != nil {
+			log.Printf("Save AI conversation: %v", err)
+		}
+	}
 	if !ok || !failed {
 		return
 	}

@@ -50,16 +50,17 @@ func run(args []string) error {
 		}
 	}()
 
-	if err := plugins.RegisterAll(); err != nil {
-		return err
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
 	bot := client.New(client.Options{
-		Address:   base.Config.Address,
-		AuthToken: base.Config.AuthToken,
+		Address:     base.Config.Address,
+		AuthToken:   base.Config.AuthToken,
+		OnConnected: essentials.Info.RequireUpdate,
 	})
+	if err := plugins.RegisterWithUploader(bot); err != nil {
+		stop()
+		return err
+	}
 	essentials.StartPlugins(ctx, bot.Sender())
 	defer func() {
 		stop()
@@ -67,7 +68,7 @@ func run(args []string) error {
 	}()
 
 	if err := bot.Run(ctx); err != nil {
-		return fmt.Errorf("run OneBot client: %w", err)
+		return fmt.Errorf("run Milky client: %w", err)
 	}
 	log.Println("Shutdown complete")
 	return nil

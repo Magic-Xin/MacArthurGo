@@ -2,7 +2,6 @@ package chatai
 
 import (
 	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
 	"MacArthurGo/structs/cqcode"
 	"bytes"
 	"context"
@@ -14,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"google.golang.org/genai"
@@ -33,59 +31,6 @@ type Gemini struct {
 	ArgsMap     map[string]string
 	ApiKey      string
 	httpOptions genai.HTTPOptions
-}
-
-type RMap struct {
-	Data      []cqcode.ArrayMessage
-	OriginStr string
-	Time      int64
-}
-
-type HMap struct {
-	History []*genai.Content
-	Time    int64
-}
-
-func (g *Gemini) RequireAnswer(message []cqcode.ArrayMessage, messageID int64, modelName string) ([]string, []byte) {
-	message, thinkingLevel := parseGeminiThinking(message, modelName)
-	var parts []*genai.Part
-
-	for _, msg := range message {
-		switch msg.Type {
-		case "image":
-			if url, ok := msg.Data["url"].(string); ok {
-				if data, imgType, err := g.ImageProcessing(essentials.GetImageData(url)); err == nil {
-					parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
-				} else {
-					log.Printf("Image processing error: %v", err)
-				}
-			}
-		case "reply":
-			echo := fmt.Sprintf("gemini|%d|%s", messageID, modelName)
-			idStr := msg.Data["id"].(string)
-			id, err := strconv.ParseInt(idStr, 10, 64)
-			if err != nil {
-				log.Printf("Failed to convert id to int64: %v", err)
-				continue
-			}
-			return nil, essentials.SendAction("get_msg", structs.GetMsg{Id: id}, echo)
-		case "text":
-			if text, ok := msg.Data["text"].(string); ok && text != "" {
-				parts = append(parts, &genai.Part{Text: text})
-			}
-		}
-	}
-
-	resp, err := g.GetResponse(parts, modelName, thinkingLevel)
-	if err != nil {
-		log.Printf("Get response error: %v", err)
-	}
-
-	return resp, nil
-}
-
-func (g *Gemini) RequireEchoAnswer(originMessage, echoMessage []cqcode.ArrayMessage, modelName string) []string {
-	return g.RequireConversation(originMessage, []Turn{{Role: RoleUser, Content: echoMessage}}, modelName)
 }
 
 func (g *Gemini) RequireConversation(originMessage []cqcode.ArrayMessage, history []Turn, modelName string) []string {

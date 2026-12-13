@@ -27,8 +27,8 @@ import (
 const (
 	groupSummaryCooldown             = time.Hour
 	groupSummaryChunkBytes           = 24_000
-	groupSummaryPageSize             = 100
-	groupSummaryMaxPages             = 100
+	groupSummaryPageSize             = 30
+	groupSummaryMaxPages             = 334
 	groupSummaryFetchTimeout         = 5 * time.Minute
 	defaultGroupSummaryDir           = "data/group_summary"
 	defaultGroupSummaryModel         = "gemini-3.8-flash"
@@ -61,6 +61,7 @@ type summarySelection struct {
 }
 
 type summaryJob struct {
+	selfID     int64
 	groupID    int64
 	requestID  uint64
 	selection  summarySelection
@@ -230,6 +231,7 @@ func (g *GroupSummary) ReceiveEcho(echo *structs.EchoMessageStruct, _ chan<- []b
 	}
 	var data struct {
 		Messages []json.RawMessage `json:"messages"`
+		Next     *int64            `json:"next_message_seq"`
 	}
 	if echo.Status != "ok" {
 		err = fmt.Errorf("history action failed: status=%s retcode=%d message=%s", echo.Status, echo.Retcode, echo.Message)
@@ -240,7 +242,7 @@ func (g *GroupSummary) ReceiveEcho(echo *structs.EchoMessageStruct, _ chan<- []b
 			var messages []structs.MessageStruct
 			messages, err = decodeSummaryHistoryMessages(data.Messages)
 			if err == nil {
-				err = g.consumeHistoryPageLocked(job, messages)
+				err = g.consumeHistoryPageLocked(job, messages, data.Next)
 			}
 		}
 	}
@@ -413,7 +415,7 @@ func (g *GroupSummary) triggerManual(message *structs.MessageStruct, send chan<-
 	case !isGroupSummaryAdmin(message.UserId) && now.Unix() < state.lastManual+int64(groupSummaryCooldown.Seconds()):
 		response = "本群每小时只能手动总结一次，请稍后再试"
 	default:
-		job, err = g.startSummaryLocked(message.GroupId, selection, !isGroupSummaryAdmin(message.UserId), now)
+		job, err = g.startSummaryLocked(message.SelfId, message.GroupId, selection, !isGroupSummaryAdmin(message.UserId), now)
 		if err != nil {
 			response = "启动群总结失败"
 		}
@@ -437,7 +439,7 @@ func isGroupSummaryAdmin(userID int64) bool {
 	return base.Config.Admin != 0 && userID == base.Config.Admin
 }
 
-func (g *GroupSummary) startSummaryLocked(groupID int64, selection summarySelection, rateLimited bool, now time.Time) (*summaryJob, error) {
+func (g *GroupSummary) startSummaryLocked(selfID, groupID int64, selection summarySelection, rateLimited bool, now time.Time) (*summaryJob, error) {
 	if g.stopped || g.ctx == nil || g.ctx.Err() != nil || g.send == nil {
 		return nil, errors.New("group summary plugin is not running")
 	}
@@ -448,7 +450,7 @@ func (g *GroupSummary) startSummaryLocked(groupID int64, selection summarySelect
 	}
 	ctx, cancel := context.WithCancel(g.ctx)
 	g.nextRequestID++
-	job := &summaryJob{groupID: groupID, requestID: g.nextRequestID, selection: selection,
+	job := &summaryJob{selfID: selfID, groupID: groupID, requestID: g.nextRequestID, selection: selection,
 		until: now.Unix(), cancel: cancel, ctx: ctx, seen: make(map[int64]bool)}
 	if selection.hours > 0 {
 		job.cutoff = now.Add(-time.Duration(selection.hours) * time.Hour).Unix()
@@ -471,14 +473,11 @@ func (g *GroupSummary) startSummaryLocked(groupID int64, selection summarySelect
 }
 
 func (g *GroupSummary) requestHistoryPage(job *summaryJob, page int) {
-	params := map[string]any{
-		"group_id": job.groupID, "count": groupSummaryPageSize,
-		"reverse_order": true, "disable_get_url": true, "parse_mult_msg": false,
-	}
+	params := map[string]any{"group_id": job.groupID, "limit": groupSummaryPageSize}
 	if page > 0 {
-		params["message_seq"] = strconv.FormatInt(job.pageID, 10)
+		params["start_message_seq"] = job.pageID
 	}
-	request := essentials.SendAction("get_group_msg_history", params, fmt.Sprintf("groupSummary:%d:%d:%d", job.groupID, job.requestID, page))
+	request := essentials.SendAction("get_history_messages", params, fmt.Sprintf("groupSummary:%d:%d:%d", job.groupID, job.requestID, page))
 	select {
 	case <-job.ctx.Done():
 	case g.send <- request:
@@ -487,8 +486,8 @@ func (g *GroupSummary) requestHistoryPage(job *summaryJob, page int) {
 
 // consumeHistoryPageLocked walks backward until the requested time or text count
 // is covered. History is only held in memory while this request is running.
-func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []structs.MessageStruct) error {
-	if len(messages) == 0 {
+func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []structs.MessageStruct, next *int64) error {
+	if len(messages) == 0 && next == nil {
 		g.finishHistoryLocked(job)
 		return nil
 	}
@@ -497,8 +496,8 @@ func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []stru
 	}
 	var oldest structs.MessageStruct
 	reached := false
-	added := 0
-	botID, _ := essentials.Info.Account()
+
+	botID, _ := essentials.Info.ForwardSender(job.selfID)
 	for _, message := range messages {
 		if message.MessageId == 0 || message.Time <= 0 {
 			continue
@@ -510,7 +509,7 @@ func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []stru
 			continue
 		}
 		job.seen[message.MessageId] = true
-		added++
+
 		if job.selection.hours > 0 && message.Time < job.cutoff {
 			reached = true
 			continue
@@ -534,24 +533,26 @@ func (g *GroupSummary) consumeHistoryPageLocked(job *summaryJob, messages []stru
 		}
 		job.lines = append(job.lines, summaryMessage{ID: message.MessageId, Time: time.Unix(message.Time, 0), Name: name, Content: content})
 	}
-	if oldest.MessageId == 0 {
+	if len(messages) > 0 && oldest.MessageId == 0 {
 		return errors.New("history page has no usable message IDs")
 	}
-	if job.pages > 0 && oldest.Time > job.pageOldest {
+	if job.pageOldest > 0 && oldest.Time > job.pageOldest {
 		return errors.New("group history pagination moved forward")
 	}
-	if reached || (job.selection.count > 0 && len(job.lines) >= job.selection.count) || len(messages) < groupSummaryPageSize {
+	if reached || (job.selection.count > 0 && len(job.lines) >= job.selection.count) || next == nil {
 		g.finishHistoryLocked(job)
 		return nil
 	}
-	if added == 0 || oldest.MessageId == job.pageID {
+	if *next <= 0 || (job.pageID > 0 && *next >= job.pageID) {
 		return errors.New("group history pagination did not advance")
 	}
 	if job.pages+1 >= groupSummaryMaxPages {
 		return fmt.Errorf("history exceeded %d pages", groupSummaryMaxPages)
 	}
-	job.pageID = oldest.MessageId
-	job.pageOldest = oldest.Time
+	job.pageID = *next
+	if len(messages) > 0 {
+		job.pageOldest = oldest.Time
+	}
 	job.pages++
 	go g.requestHistoryPage(job, job.pages)
 	return nil
@@ -627,13 +628,7 @@ func (g *GroupSummary) runSummaryJob(ctx context.Context, job *summaryJob) {
 	start := formatGroupSummaryTime(job.lines[0].Time)
 	end := formatGroupSummaryTime(job.lines[len(job.lines)-1].Time)
 	header := fmt.Sprintf("本次总结消息时间段为 %s - %s，共 %d 条消息（北京时间 UTC+8）", start, end, len(job.lines))
-	botID, botName := essentials.Info.Account()
-	if botID == "" {
-		botID = "0"
-	}
-	if botName == "" {
-		botName = "MacArthurGo"
-	}
+	botID, botName := essentials.Info.ForwardSender(job.selfID)
 	nodes := []structs.ForwardNode{
 		*essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(header)}),
 		*essentials.ConstructForwardNode(botID, botName, []cqcode.ArrayMessage{*cqcode.Text(simplifySummaryMarkdown(result.Summary))}),

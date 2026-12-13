@@ -86,16 +86,6 @@ type EchoMessageStruct struct {
 			Card     string `json:"card"`
 		}
 		Message []cqcode.ArrayMessage `json:"message"`
-
-		// NapCat stream API
-		Type           string `json:"type"`
-		Status         string `json:"status"`
-		StreamID       string `json:"stream_id"`
-		ReceivedChunks int    `json:"received_chunks"`
-		TotalChunks    int    `json:"total_chunks"`
-		FilePath       string `json:"file_path"`
-		FileSize       int64  `json:"file_size"`
-		SHA256         string `json:"sha256"`
 	} `json:"data"`
 	DataArray []struct {
 		//friendList
@@ -138,18 +128,6 @@ type EchoMessageArrayStruct struct {
 	}
 	Echo   string `json:"echo"`
 	Status string `json:"status"`
-}
-
-type PrivateFile struct {
-	UserId int64  `json:"user_id"`
-	File   string `json:"file"`
-	Name   string `json:"name"`
-}
-
-type GroupFile struct {
-	GroupId int64  `json:"group_id"`
-	File    string `json:"file"`
-	Name    string `json:"name"`
 }
 
 type Message struct {

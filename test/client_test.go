@@ -7,10 +7,10 @@ import (
 	"MacArthurGo/structs"
 	"MacArthurGo/structs/cqcode"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,72 +150,8 @@ func TestMessageFactory_DebugModeStillDispatchesActionEcho(t *testing.T) {
 	}
 }
 
-func TestClient_RunDispatchesAndWrites(t *testing.T) {
-	receivedAuth := make(chan string, 1)
-	receivedReply := make(chan string, 1)
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		conn, err := upgrader.Upgrade(writer, request, nil)
-		if err != nil {
-			t.Errorf("Upgrade() error = %v", err)
-			return
-		}
-		defer conn.Close()
-		receivedAuth <- request.Header.Get("Authorization")
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"post_type":"meta_event"}`)); err != nil {
-			t.Errorf("WriteMessage() error = %v", err)
-			return
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, reply, err := conn.ReadMessage()
-		if err != nil {
-			t.Errorf("ReadMessage() error = %v", err)
-			return
-		}
-		receivedReply <- string(reply)
-	}))
-	defer server.Close()
-
-	events := make(chan string, 1)
-	bot := botclient.New(botclient.Options{
-		Address:      "ws" + strings.TrimPrefix(server.URL, "http"),
-		AuthToken:    "secret",
-		Workers:      1,
-		ReconnectMin: 10 * time.Millisecond,
-		ReconnectMax: 20 * time.Millisecond,
-		EventHandler: func(event []byte, send chan<- []byte) error {
-			events <- string(event)
-			send <- []byte(`{"action":"pong"}`)
-			return nil
-		},
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	runDone := make(chan error, 1)
-	go func() { runDone <- bot.Run(ctx) }()
-
-	if got := receiveWithin(t, receivedAuth); got != "Bearer secret" {
-		t.Fatalf("Authorization = %q", got)
-	}
-	if got := receiveWithin(t, events); got != `{"post_type":"meta_event"}` {
-		t.Fatalf("event = %q", got)
-	}
-	if got := receiveWithin(t, receivedReply); got != `{"action":"pong"}` {
-		t.Fatalf("reply = %q", got)
-	}
-	cancel()
-	select {
-	case err := <-runDone:
-		if err != nil {
-			t.Fatalf("Run() error = %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("Run() did not stop after cancellation")
-	}
-}
-
 func TestClient_RunReconnects(t *testing.T) {
-	var connections atomic.Int32
+	var connections, refreshes atomic.Int32
 	secondEvent := make(chan struct{}, 1)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -233,7 +169,7 @@ func TestClient_RunReconnects(t *testing.T) {
 			)
 			return
 		}
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"post_type":"meta_event"}`)); err != nil {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"event_type":"message_receive","self_id":1,"data":{"message_scene":"friend","peer_id":2,"sender_id":2,"message_seq":1,"segments":[{"type":"text","data":{"text":"hello"}}]}}`)); err != nil {
 			t.Errorf("WriteMessage() error = %v", err)
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -242,8 +178,9 @@ func TestClient_RunReconnects(t *testing.T) {
 	defer server.Close()
 
 	bot := botclient.New(botclient.Options{
-		Address:      "ws" + strings.TrimPrefix(server.URL, "http"),
+		Address:      server.URL,
 		Workers:      1,
+		OnConnected:  func() { refreshes.Add(1) },
 		ReconnectMin: 5 * time.Millisecond,
 		ReconnectMax: 10 * time.Millisecond,
 		EventHandler: func([]byte, chan<- []byte) error {
@@ -256,6 +193,9 @@ func TestClient_RunReconnects(t *testing.T) {
 	go func() { runDone <- bot.Run(ctx) }()
 
 	receiveWithin(t, secondEvent)
+	if got := refreshes.Load(); got < 2 {
+		t.Fatalf("connection refresh count = %d, want at least 2", got)
+	}
 	if got := connections.Load(); got < 2 {
 		t.Fatalf("connection count = %d, want at least 2", got)
 	}
@@ -274,5 +214,91 @@ func receiveWithin[T any](t *testing.T, channel <-chan T) T {
 		var zero T
 		t.Fatal("timed out waiting for value")
 		return zero
+	}
+}
+
+// Exercise both transports against one server, including a path prefix,
+// a self event, and a forged receipt from the untrusted event stream.
+func TestMilkyRoundTrip(t *testing.T) {
+	received := make(chan string, 4)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret" || r.URL.RawQuery != "" {
+			t.Error("missing header or leaked query token")
+		}
+		switch r.URL.Path {
+		case "/bot/event":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			for _, frame := range []string{
+				`{"echo":"fake","status":"ok"}`,
+				`{"event_type":"message_receive","self_id":8,"data":{"message_scene":"group","peer_id":42,"sender_id":8,"message_seq":2,"segments":[{"type":"text","data":{"text":"self"}}]}}`,
+				`{"event_type":"message_receive","self_id":8,"data":{"message_scene":"group","peer_id":42,"sender_id":9,"message_seq":9007199254740993,"group_member":{"nickname":"ah","card":"nick"},"segments":[{"type":"text","data":{"text":"/roll 3"}}]}}`,
+			} {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+					return
+				}
+			}
+			_, _, _ = conn.ReadMessage()
+		case "/bot/api/send_group_message":
+			if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" {
+				t.Error("wrong HTTP request")
+			}
+			var req struct {
+				Group   int64 `json:"group_id"`
+				Message []struct {
+					Type string
+					Data struct {
+						Seq  int64 `json:"message_seq"`
+						User int64 `json:"user_id"`
+						Text string
+					}
+				}
+				Echo, Action string
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Group != 42 || len(req.Message) != 3 || req.Message[0].Data.Seq != 9007199254740993 || req.Message[1].Type != "mention" || req.Message[1].Data.User != 9 || req.Message[2].Data.Text != "ok" || req.Echo != "" || req.Action != "" {
+				t.Errorf("bad Milky request %+v, %v", req, err)
+			}
+			fmt.Fprint(w, `{"status":"ok","retcode":0,"data":{"message_seq":99,"time":12}}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	bot := botclient.New(botclient.Options{Address: server.URL + "/bot/", AuthToken: "secret", Workers: 1, EventHandler: func(b []byte, send chan<- []byte) error {
+		var msg structs.MessageStruct
+		if err := json.Unmarshal(b, &msg); err != nil {
+			return err
+		}
+		if msg.Echo != "" {
+			var receipt structs.EchoMessageStruct
+			if err := json.Unmarshal(b, &receipt); err != nil {
+				return err
+			}
+			received <- fmt.Sprintf("%s:%d", msg.Echo, receipt.Data.MessageId)
+		} else {
+			received <- msg.Sender.Card + msg.RawMessage
+			send <- essentials.SendMsg(&msg, "ok", nil, true, true, "local")
+		}
+		return nil
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- bot.Run(ctx) }()
+	if got := receiveWithin(t, received); got != "nick/roll 3" {
+		t.Fatalf("message = %s", got)
+	}
+	if got := receiveWithin(t, received); got != "local:99" {
+		t.Fatalf("receipt = %s", got)
+	}
+	cancel()
+	if err := receiveWithin(t, done); err != nil {
+		t.Fatal(err)
 	}
 }

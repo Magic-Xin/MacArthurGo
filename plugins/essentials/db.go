@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -22,6 +23,22 @@ var (
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func OpenDatabase(path string) error {
+	// The cache may hold AI prompts. Restrict file access before SQLite
+	// creates any tables or journal files.
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return fmt.Errorf("open cache file: %w", err)
+		}
+		err = f.Chmod(0600)
+		closeErr := f.Close()
+		if err != nil {
+			return fmt.Errorf("secure cache file: %w", err)
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
 	opened, err := sql.Open("sqlite3", path)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)

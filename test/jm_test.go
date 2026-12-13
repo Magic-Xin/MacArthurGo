@@ -2,16 +2,8 @@ package test
 
 import (
 	"MacArthurGo/internal/jmcomic"
-	"MacArthurGo/internal/napcatstream"
-	"MacArthurGo/plugins/essentials"
-	"MacArthurGo/structs"
 	"MacArthurGo/structs/cqcode"
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -214,93 +206,6 @@ func TestJMBuildEncryptedPDF(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(qaDir, "jm-encrypted-sample.pdf"), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestSendFileWithEcho_UploadTargets(t *testing.T) {
-	tests := []struct {
-		name       string
-		message    *structs.MessageStruct
-		wantAction string
-		wantID     int64
-	}{
-		{name: "group", message: &structs.MessageStruct{MessageType: "group", GroupId: 12345}, wantAction: "upload_group_file", wantID: 12345},
-		{name: "private", message: &structs.MessageStruct{MessageType: "private", UserId: 67890}, wantAction: "upload_private_file", wantID: 67890},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			payload := essentials.SendFileWithEcho(test.message, `C:\data\JM123.pdf`, "JM123.pdf", "jmUpload:1")
-			var action struct {
-				Action string `json:"action"`
-				Echo   string `json:"echo"`
-				Params struct {
-					GroupID int64  `json:"group_id"`
-					UserID  int64  `json:"user_id"`
-					File    string `json:"file"`
-					Name    string `json:"name"`
-				} `json:"params"`
-			}
-			if err := json.Unmarshal(payload, &action); err != nil {
-				t.Fatal(err)
-			}
-			gotID := action.Params.GroupID
-			if gotID == 0 {
-				gotID = action.Params.UserID
-			}
-			if action.Action != test.wantAction || action.Echo != "jmUpload:1" || gotID != test.wantID || action.Params.Name != "JM123.pdf" {
-				t.Fatalf("upload action = %#v", action)
-			}
-		})
-	}
-}
-
-func TestNapCatStreamUploadChunks(t *testing.T) {
-	data := bytes.Repeat([]byte("encrypted-pdf-data"), 37)
-	path := filepath.Join(t.TempDir(), "JM123.pdf")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	upload, err := napcatstream.NewUpload(path, "JM123.pdf", 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantHash := sha256.Sum256(data)
-	if upload.SHA256 != hex.EncodeToString(wantHash[:]) || upload.TotalChunks < 2 {
-		t.Fatalf("stream metadata = %#v", upload)
-	}
-
-	var reconstructed []byte
-	for index := 0; index < upload.TotalChunks; index++ {
-		params, err := upload.Chunk(index)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if params.StreamID != upload.ID || params.ChunkIndex != index || params.TotalChunks != upload.TotalChunks || params.FileSize != int64(len(data)) || params.ExpectedSHA256 != upload.SHA256 || params.FileRetention <= 0 {
-			t.Fatalf("chunk %d metadata = %#v", index, params)
-		}
-		chunk, err := base64.StdEncoding.DecodeString(params.ChunkData)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reconstructed = append(reconstructed, chunk...)
-	}
-	if !bytes.Equal(reconstructed, data) {
-		t.Fatal("stream chunks did not reconstruct the source file")
-	}
-	complete := upload.Complete()
-	if complete.StreamID != upload.ID || !complete.IsComplete || complete.FileRetention <= 0 {
-		t.Fatalf("complete params = %#v", complete)
-	}
-}
-
-func TestNapCatStreamEchoFields(t *testing.T) {
-	var echo structs.EchoMessageStruct
-	payload := []byte(`{"status":"ok","retcode":0,"data":{"type":"response","stream_id":"stream-1","status":"file_complete","received_chunks":3,"total_chunks":3,"file_path":"/tmp/JM123.pdf","file_size":42,"sha256":"abc"},"message":"","wording":"","echo":"jmStream:stream-1:complete","stream":"stream-action"}`)
-	if err := json.Unmarshal(payload, &echo); err != nil {
-		t.Fatal(err)
-	}
-	if echo.Data.Type != "response" || echo.Data.StreamID != "stream-1" || echo.Data.Status != "file_complete" || echo.Data.ReceivedChunks != 3 || echo.Data.TotalChunks != 3 || echo.Data.FilePath != "/tmp/JM123.pdf" || echo.Data.FileSize != 42 || echo.Data.SHA256 != "abc" || echo.Stream != "stream-action" {
-		t.Fatalf("stream echo = %#v", echo)
 	}
 }
 

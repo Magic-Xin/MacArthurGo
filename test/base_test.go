@@ -14,7 +14,7 @@ func TestLoadConfig_Valid(t *testing.T) {
 	t.Cleanup(func() { base.Config = old })
 
 	path := writeTestConfig(t, `{
-		"address": "ws://127.0.0.1:3001",
+		"address": "http://127.0.0.1:3001",
 		"updateInterval": 60,
 		"plugins": {
 			"repeat": {"probability": 0.4, "commonProbability": 0.01},
@@ -24,11 +24,14 @@ func TestLoadConfig_Valid(t *testing.T) {
 	if err := base.LoadConfig(path); err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if base.Config.Address != "ws://127.0.0.1:3001" {
+	if base.Config.Address != "http://127.0.0.1:3001" {
 		t.Fatalf("Config.Address = %q", base.Config.Address)
 	}
 	if base.Config.ConfigPath != path {
 		t.Fatalf("Config.ConfigPath = %q, want %q", base.Config.ConfigPath, path)
+	}
+	if base.Config.Plugins.ChatAI.HistoryHours != 24 {
+		t.Fatal("expected default conversation expiry")
 	}
 	if base.Config.StartTime == 0 {
 		t.Fatal("Config.StartTime was not initialized")
@@ -44,14 +47,16 @@ func TestLoadConfig_Invalid(t *testing.T) {
 		content string
 		want    string
 	}{
-		{name: "address", content: `{"address":"http://127.0.0.1"}`, want: "ws:// or wss://"},
-		{name: "probability", content: `{"address":"ws://127.0.0.1","plugins":{"repeat":{"probability":1.1}}}`, want: "probability"},
-		{name: "soutubot timeout", content: `{"address":"ws://127.0.0.1","plugins":{"picSearch":{"soutuBot":{"timeoutSeconds":-1}}}}`, want: "soutuBot.timeoutSeconds"},
-		{name: "soutubot threshold", content: `{"address":"ws://127.0.0.1","plugins":{"picSearch":{"soutuBot":{"similarityThreshold":101}}}}`, want: "soutuBot.similarityThreshold"},
-		{name: "google timeout", content: `{"address":"ws://127.0.0.1","plugins":{"picSearch":{"googleLens":{"timeoutSeconds":-1}}}}`, want: "googleLens.timeoutSeconds"},
-		{name: "jm password", content: `{"address":"ws://127.0.0.1","plugins":{"jm":{"enable":true}}}`, want: "jm.pdfPassword"},
-		{name: "jm workers", content: `{"address":"ws://127.0.0.1","plugins":{"jm":{"chapterWorkers":-1}}}`, want: "jm.chapterWorkers"},
-		{name: "trailing value", content: `{"address":"ws://127.0.0.1"} {}`, want: "multiple JSON values"},
+		{name: "address", content: `{"address":"ws://127.0.0.1"}`, want: "http:// or https://"},
+		{name: "probability", content: `{"address":"http://127.0.0.1","plugins":{"repeat":{"probability":1.1}}}`, want: "probability"},
+		{name: "soutubot timeout", content: `{"address":"http://127.0.0.1","plugins":{"picSearch":{"soutuBot":{"timeoutSeconds":-1}}}}`, want: "soutuBot.timeoutSeconds"},
+		{name: "soutubot threshold", content: `{"address":"http://127.0.0.1","plugins":{"picSearch":{"soutuBot":{"similarityThreshold":101}}}}`, want: "soutuBot.similarityThreshold"},
+		{name: "google timeout", content: `{"address":"http://127.0.0.1","plugins":{"picSearch":{"googleLens":{"timeoutSeconds":-1}}}}`, want: "googleLens.timeoutSeconds"},
+		{name: "jm password", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"enable":true}}}`, want: "jm.pdfPassword"},
+		{name: "jm remote directory", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"serverDataDir":"relative"}}}`, want: "serverDataDir"},
+		{name: "AI history", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"historyHours":-1}}}`, want: "historyHours"},
+		{name: "jm workers", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"chapterWorkers":-1}}}`, want: "jm.chapterWorkers"},
+		{name: "trailing value", content: `{"address":"http://127.0.0.1"} {}`, want: "multiple JSON values"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -69,7 +74,7 @@ func TestConfiguration_UpdateConfig(t *testing.T) {
 	old := base.Config
 	t.Cleanup(func() { base.Config = old })
 
-	path := writeTestConfig(t, `{"address":"ws://127.0.0.1"}`)
+	path := writeTestConfig(t, `{"address":"http://127.0.0.1"}`)
 	if err := base.LoadConfig(path); err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}

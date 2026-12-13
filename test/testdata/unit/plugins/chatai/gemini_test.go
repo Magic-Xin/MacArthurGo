@@ -125,24 +125,12 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 			defer server.Close()
 			gemini := &Gemini{ApiKey: "test-key", httpOptions: genai.HTTPOptions{BaseURL: server.URL}}
 			message := []cqcode.ArrayMessage{*cqcode.Text(test.prompt)}
-			var responses []string
+			var history []Turn
 			if test.quoted {
 				message = append([]cqcode.ArrayMessage{*cqcode.Reply("42")}, message...)
-				_, action := gemini.RequireAnswer(message, 123, test.model)
-				var request struct {
-					Action, Echo string
-				}
-				if err := json.Unmarshal(action, &request); err != nil || request.Action != "get_msg" || request.Echo != "gemini|123|"+test.model || calls.Load() != 0 {
-					t.Fatalf("quote request = %#v, err = %v, API calls = %d", request, err, calls.Load())
-				}
-				responses = gemini.RequireEchoAnswer(message, []cqcode.ArrayMessage{*cqcode.Text("quoted source")}, test.model)
-			} else {
-				var action []byte
-				responses, action = gemini.RequireAnswer(message, 123, test.model)
-				if action != nil {
-					t.Fatalf("unexpected quote request: %s", action)
-				}
+				history = []Turn{{Role: RoleUser, Content: []cqcode.ArrayMessage{*cqcode.Text("quoted source")}}}
 			}
+			responses := gemini.RequireConversation(message, history, test.model)
 			prefix := "[" + test.model + "] [" + strings.ToLower(string(test.level)) + "]"
 			want := []string{
 				prefix + " answer:\nFirst answer",

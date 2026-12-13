@@ -20,13 +20,11 @@ type groupSummaryAction struct {
 	Action string `json:"action"`
 	Echo   string `json:"echo"`
 	Params struct {
-		GroupID      int64                 `json:"group_id"`
-		MessageSeq   string                `json:"message_seq"`
-		Count        int                   `json:"count"`
-		ReverseOrder bool                  `json:"reverse_order"`
-		DisableURL   *bool                 `json:"disable_get_url"`
-		Message      []cqcode.ArrayMessage `json:"message"`
-		Messages     []structs.ForwardNode `json:"messages"`
+		GroupID    int64                 `json:"group_id"`
+		MessageSeq int64                 `json:"start_message_seq"`
+		Count      int                   `json:"limit"`
+		Message    []cqcode.ArrayMessage `json:"message"`
+		Messages   []structs.ForwardNode `json:"messages"`
 	} `json:"params"`
 }
 
@@ -103,14 +101,16 @@ func historyMessage(groupID, id, at int64, content string) structs.MessageStruct
 	return message
 }
 
-func replyHistory(t *testing.T, plugin *GroupSummary, action groupSummaryAction, messages []structs.MessageStruct) {
+func replyHistory(t *testing.T, plugin *GroupSummary, action groupSummaryAction, messages []structs.MessageStruct, cursor ...int64) {
 	t.Helper()
-	if action.Action != "get_group_msg_history" || action.Params.Count != groupSummaryPageSize || !action.Params.ReverseOrder || action.Params.DisableURL == nil || !*action.Params.DisableURL {
+	if action.Action != "get_history_messages" || action.Params.Count != groupSummaryPageSize {
 		t.Fatalf("history request = %#v", action)
 	}
-	data, err := json.Marshal(struct {
-		Messages []structs.MessageStruct `json:"messages"`
-	}{messages})
+	var next *int64
+	if len(cursor) > 0 {
+		next = &cursor[0]
+	}
+	data, err := json.Marshal(map[string]any{"messages": messages, "next_message_seq": next})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestGroupSummaryCountAndCooldownPersistence(t *testing.T) {
 	clock.Store(start.Add(time.Hour).Unix())
 	reopened.ReceiveMessage(summaryCommand(200, 3, "25"), send)
 	expectSummaryStarted(t, send)
-	if action := summaryAction(t, send); action.Action != "get_group_msg_history" {
+	if action := summaryAction(t, send); action.Action != "get_history_messages" {
 		t.Fatalf("cooldown expiry = %#v", action)
 	}
 }
@@ -310,26 +310,27 @@ func TestGroupSummaryPaginatesCount(t *testing.T) {
 	defer plugin.Stop()
 	plugin.ReceiveMessage(summaryCommand(400, 1, "enable"), send)
 	summaryAction(t, send)
-	plugin.ReceiveMessage(summaryCommand(400, 1, "200"), send)
+	plugin.ReceiveMessage(summaryCommand(400, 1, "50"), send)
 	expectSummaryStarted(t, send)
 	first := summaryAction(t, send)
-	newest := make([]structs.MessageStruct, 100)
+	// A short page with a cursor can occur after recalls.
+	newest := make([]structs.MessageStruct, 20)
 	for i := range newest {
-		newest[i] = historyMessage(400, int64(i+101), start.Add(-time.Duration(200-i)*time.Second).Unix(), "新消息")
+		newest[i] = historyMessage(400, int64(i+31), start.Add(-time.Duration(200-i)*time.Second).Unix(), "新消息")
 	}
-	replyHistory(t, plugin, first, newest)
+	replyHistory(t, plugin, first, newest, 30)
 	next := summaryAction(t, send)
-	if next.Params.MessageSeq != "101" {
-		t.Fatalf("pagination cursor = %q, want 101", next.Params.MessageSeq)
+	if next.Params.MessageSeq != 30 {
+		t.Fatalf("pagination cursor = %d, want 30", next.Params.MessageSeq)
 	}
-	older := make([]structs.MessageStruct, 100)
+	older := make([]structs.MessageStruct, 30)
 	for i := range older {
 		older[i] = historyMessage(400, int64(i+1), start.Add(-time.Duration(300-i)*time.Second).Unix(), "旧消息")
 	}
 	replyHistory(t, plugin, next, older)
 	select {
 	case lines := <-captured:
-		if len(lines) != 200 || lines[0].ID != 1 || lines[199].ID != 200 {
+		if len(lines) != 50 || lines[0].ID != 1 || lines[49].ID != 50 {
 			t.Fatalf("paginated input count = %d", len(lines))
 		}
 	case <-time.After(2 * time.Second):

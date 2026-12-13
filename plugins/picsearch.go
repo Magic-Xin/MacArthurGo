@@ -161,7 +161,7 @@ func (p *PicSearch) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, se
 	if split[0] == "picSearch" && (echoMessageStruct.Data.Message != nil || echoMessageStruct.Status != "ok") {
 		data := echoMessageStruct.Data
 		msg := data.Message
-		value, ok := essentials.GetCache(split[1])
+		value, ok := essentials.TakeCache(split[1])
 		if !ok {
 			log.Println("Pic search get cache error")
 			return
@@ -190,10 +190,7 @@ func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode
 		return nil
 	}
 
-	var (
-		result  [][]cqcode.ArrayMessage
-		lastKey string
-	)
+	var result [][]cqcode.ArrayMessage
 	start := time.Now()
 	for _, c := range msg {
 		switch c.Type {
@@ -206,7 +203,6 @@ func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode
 			}
 
 			key := essentials.GetImageKey(imgURL)
-			lastKey = key
 			cachedResult, cached := p.loadCachedResult(key)
 			if cached && !isPurge {
 				result = append(result, []cqcode.ArrayMessage{*cqcode.Text("本次搜图结果来自数据库缓存")})
@@ -241,8 +237,9 @@ func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode
 				continue
 			}
 			value := essentials.EchoCache{Value: *messageStruct, Time: time.Now().Unix()}
-			essentials.SetCache(strconv.FormatInt(messageStruct.MessageId, 10), value)
-			echo := fmt.Sprintf("picSearch|%d", messageStruct.MessageId)
+			key := fmt.Sprintf("picSearch:%d:%d:%d:%d", messageStruct.SelfId, messageStruct.GroupId, messageStruct.UserId, messageStruct.MessageId)
+			essentials.SetCache(key, value)
+			echo := "picSearch|" + key
 			if isPurge {
 				echo += "|purge"
 			}
@@ -252,7 +249,7 @@ func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode
 				log.Printf("Failed to convert id to int64: %v", err)
 				continue
 			}
-			return essentials.SendAction("get_msg", structs.GetMsg{Id: id}, echo)
+			return essentials.SendAction("get_msg", structs.GetMsg{Id: id, GroupID: messageStruct.GroupId, UserID: messageStruct.UserId}, echo)
 		}
 	}
 	if len(result) == 0 {
@@ -262,14 +259,14 @@ func (p *PicSearch) picSearch(messageStruct *structs.MessageStruct, msg []cqcode
 	result = append(result, []cqcode.ArrayMessage{*cqcode.Text(fmt.Sprintf("本次搜图总用时: %0.3fs", time.Since(start).Seconds()))})
 	if p.groupForward {
 		var data []structs.ForwardNode
-		botID, botName := essentials.Info.Account()
+		botID, botName := essentials.Info.ForwardSender(messageStruct.SelfId)
 		for _, r := range result {
 			data = append(data, *essentials.ConstructForwardNode(botID, botName, r))
 		}
 		if isGroup {
-			return essentials.SendGroupForward(messageStruct, data, *p.genEcho(messageStruct, lastKey, false))
+			return essentials.SendGroupForward(messageStruct, data, "")
 		}
-		return essentials.SendPrivateForward(messageStruct, data, *p.genEcho(messageStruct, lastKey, false))
+		return essentials.SendPrivateForward(messageStruct, data, "")
 	}
 
 	var combined []cqcode.ArrayMessage
@@ -712,24 +709,6 @@ func (p *PicSearch) checkArgs(rawMsg string, args []string) bool {
 		}
 	}
 	return false
-}
-
-func (p *PicSearch) genEcho(messageStruct *structs.MessageStruct, key string, retry bool) *string {
-	var res string
-
-	if retry {
-		res = "picFailed|" + key
-	} else {
-		res = "picForward|" + key
-	}
-
-	if messageStruct.MessageType == "private" {
-		res += "|private|" + strconv.FormatInt(messageStruct.UserId, 10)
-	} else {
-		res += "|group|" + strconv.FormatInt(messageStruct.GroupId, 10)
-	}
-
-	return &res
 }
 
 func (p *PicSearch) HandleBannedHostsArray(str *string) {

@@ -38,30 +38,6 @@ func SendAction(action string, params any, echo string) []byte {
 	return jsonMsg
 }
 
-func SendFile(messageStruct *structs.MessageStruct, file string, name string) []byte {
-	return SendFileWithEcho(messageStruct, file, name, "")
-}
-
-func SendFileWithEcho(messageStruct *structs.MessageStruct, file string, name string, echo string) []byte {
-	if file == "" || messageStruct == nil {
-		return nil
-	}
-
-	var act structs.Action
-	if messageStruct.MessageType == "group" {
-		groupId := messageStruct.GroupId
-		params := structs.GroupFile{GroupId: groupId, File: file, Name: name}
-		act = structs.Action{Action: "upload_group_file", Params: params, Echo: echo}
-	} else {
-		userId := messageStruct.UserId
-		params := structs.PrivateFile{UserId: userId, File: file, Name: name}
-		act = structs.Action{Action: "upload_private_file", Params: params, Echo: echo}
-	}
-
-	jsonMsg, _ := json.Marshal(act)
-	return jsonMsg
-}
-
 func SendMsg(messageStruct *structs.MessageStruct, message string, messageArray []cqcode.ArrayMessage, at bool, reply bool, echo string) []byte {
 	if (message == "" && messageArray == nil) || messageStruct == nil {
 		return nil
@@ -99,10 +75,6 @@ func SendPoke(messageStruct *structs.MessageStruct, uid int64) []byte {
 			}{UserId: uid}, "")
 	}
 	return nil
-}
-
-func SendMusic(messageStruct *structs.MessageStruct, urlType string, id string) []byte {
-	return constructMessage(messageStruct, []cqcode.ArrayMessage{*cqcode.Music(urlType, id)}, "")
 }
 
 func SendPrivateForward(messageStruct *structs.MessageStruct, data []structs.ForwardNode, echo string) []byte {

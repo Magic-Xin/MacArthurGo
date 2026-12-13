@@ -598,7 +598,9 @@ func (*AISummarize) timestampToString(timestamp int64) string {
 
 func (v *VideoData) ToArrayMessage() []cqcode.ArrayMessage {
 	var messageArray []cqcode.ArrayMessage
-	messageArray = append(messageArray, *cqcode.Image(v.ThumbnailUrl + "\n"))
+	if thumbnail := strings.TrimSpace(v.ThumbnailUrl); thumbnail != "" {
+		messageArray = append(messageArray, *cqcode.Image(thumbnail))
+	}
 	messageArray = append(messageArray, *cqcode.Text("av" + v.Aid + "\n"))
 	messageArray = append(messageArray, *cqcode.Text(v.Title + "\n"))
 	messageArray = append(messageArray, *cqcode.Text("UP: " + v.Author + "\n"))

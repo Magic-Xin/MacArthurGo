@@ -36,16 +36,17 @@ func (*OriginPic) ReceiveMessage(messageStruct *structs.MessageStruct, send chan
 
 	for _, m := range message {
 		if m.Type == "reply" {
-			echo := fmt.Sprintf("originPic|%d", messageStruct.MessageId)
+
 			value := essentials.EchoCache{Value: *messageStruct, Time: time.Now().Unix()}
-			essentials.SetCache(strconv.FormatInt(messageStruct.MessageId, 10), value)
+			key := fmt.Sprintf("originPic:%d:%d:%d:%d", messageStruct.SelfId, messageStruct.GroupId, messageStruct.UserId, messageStruct.MessageId)
+			essentials.SetCache(key, value)
 			idStr := m.Data["id"].(string)
 			id, err := strconv.ParseInt(idStr, 10, 64)
 			if err != nil {
 				log.Printf("Failed to convert id to int64: %v", err)
 				continue
 			}
-			send <- essentials.SendAction("get_msg", structs.GetMsg{Id: id}, echo)
+			send <- essentials.SendAction("get_msg", structs.GetMsg{Id: id, GroupID: messageStruct.GroupId, UserID: messageStruct.UserId}, "originPic|"+key)
 		}
 	}
 }
@@ -68,7 +69,7 @@ func (o *OriginPic) ReceiveEcho(echoMessageStruct *structs.EchoMessageStruct, se
 			return
 		}
 
-		value, ok := essentials.GetCache(split[1])
+		value, ok := essentials.TakeCache(split[1])
 		if !ok {
 			log.Println("Origin picture cache not found")
 			return

@@ -1,7 +1,7 @@
 package client
 
 import (
-	"MacArthurGo/base"
+	"MacArthurGo/internal/adapter/milky"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -33,6 +34,7 @@ type Options struct {
 	QueueSize    int
 	Workers      int
 	EventHandler EventHandler
+	OnConnected  func()
 	Dialer       *websocket.Dialer
 	ReconnectMin time.Duration
 	ReconnectMax time.Duration
@@ -42,15 +44,18 @@ type Options struct {
 // WebSocket connections can be replaced without changing the channel plugins
 // use to send actions.
 type Client struct {
+	api          *milky.Client
 	address      string
 	authToken    string
 	dialer       *websocket.Dialer
 	handler      EventHandler
+	onConnected  func()
 	workers      int
 	reconnectMin time.Duration
 	reconnectMax time.Duration
 	outbound     chan []byte
 	events       chan []byte
+	results      chan []byte
 }
 
 func New(options Options) *Client {
@@ -79,8 +84,11 @@ func New(options Options) *Client {
 	if reconnectMax < reconnectMin {
 		reconnectMax = maxReconnectDelay
 	}
+	api := milky.New(options.Address, options.AuthToken)
 	return &Client{
-		address:      options.Address,
+		api:          api,
+		onConnected:  options.OnConnected,
+		address:      api.EventURL(),
 		authToken:    options.AuthToken,
 		dialer:       dialer,
 		handler:      handler,
@@ -89,6 +97,7 @@ func New(options Options) *Client {
 		reconnectMax: reconnectMax,
 		outbound:     make(chan []byte, queueSize),
 		events:       make(chan []byte, queueSize),
+		results:      make(chan []byte, queueSize),
 	}
 }
 
@@ -105,8 +114,11 @@ func (c *Client) Run(ctx context.Context) error {
 
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	workersDone := c.startWorkers(workerCtx)
+	actionsDone := make(chan struct{})
+	go func() { defer close(actionsDone); c.runActions(workerCtx) }()
 	defer func() {
 		cancelWorkers()
+		<-actionsDone
 		timer := time.NewTimer(writeTimeout)
 		defer timer.Stop()
 		for {
@@ -114,7 +126,7 @@ func (c *Client) Run(ctx context.Context) error {
 			case <-workersDone:
 				return
 			case <-c.outbound:
-				// A callback may be sending while the WebSocket writer has stopped.
+				// A callback may be sending while the HTTP worker has stopped.
 				// Drain queued actions so it can release its plugin lock.
 			case <-timer.C:
 				log.Printf("Timed out waiting for event workers to stop")
@@ -147,26 +159,28 @@ func (c *Client) Run(ctx context.Context) error {
 
 func (c *Client) startWorkers(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
-	remaining := make(chan struct{}, c.workers)
-	for range c.workers {
-		go func() {
-			defer func() { remaining <- struct{}{} }()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case event := <-c.events:
-					if err := c.handler(event, c.outbound); err != nil {
-						log.Printf("Handle OneBot event: %v", err)
-					}
+	var wg sync.WaitGroup
+	consume := func(queue <-chan []byte) {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case event := <-queue:
+				if err := c.handler(event, c.outbound); err != nil {
+					log.Printf("Handle plugin event: %v", err)
 				}
 			}
-		}()
-	}
-	go func() {
-		for range c.workers {
-			<-remaining
 		}
+	}
+	wg.Add(c.workers + 1)
+	for range c.workers {
+		go consume(c.events)
+	}
+	// Reserve capacity for HTTP results even during an event burst.
+	go consume(c.results)
+	go func() {
+		wg.Wait()
 		close(done)
 	}()
 	return done
@@ -184,15 +198,18 @@ func (c *Client) runConnection(ctx context.Context) error {
 		}
 		return fmt.Errorf("dial websocket: %w", err)
 	}
+	defer conn.Close()
 	log.Printf("WebSocket connected to %s", c.address)
+	if c.onConnected != nil {
+		c.onConnected()
+	}
 
 	connectionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer conn.Close()
 
 	errorsCh := make(chan error, 2)
 	go func() { errorsCh <- c.readPump(connectionCtx, conn) }()
-	go func() { errorsCh <- c.writePump(connectionCtx, conn) }()
+	go func() { errorsCh <- c.pingPump(connectionCtx, conn) }()
 
 	select {
 	case <-ctx.Done():
@@ -224,8 +241,17 @@ func (c *Client) readPump(ctx context.Context, conn *websocket.Conn) error {
 			}
 			return fmt.Errorf("read websocket: %w", err)
 		}
-		if base.Config.Debug {
-			log.Printf("Receive: %s", message)
+		self, m, err := milky.DecodeEvent(message)
+		if err != nil {
+			log.Printf("Invalid Milky event: %v", err)
+			continue
+		}
+		if m == nil {
+			continue
+		}
+		message, err = json.Marshal(pluginMessage(self, *m))
+		if err != nil {
+			return err
 		}
 		select {
 		case c.events <- message:
@@ -235,52 +261,19 @@ func (c *Client) readPump(ctx context.Context, conn *websocket.Conn) error {
 	}
 }
 
-func (c *Client) writePump(ctx context.Context, conn *websocket.Conn) error {
+func (c *Client) pingPump(ctx context.Context, conn *websocket.Conn) error {
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case message := <-c.outbound:
-			if len(message) == 0 {
-				continue
-			}
-			if base.Config.Debug {
-				log.Printf("Send: %s", debugOutboundMessage(message))
-			}
-			if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
-				return fmt.Errorf("set websocket write deadline: %w", err)
-			}
-			if err := conn.WriteMessage(websocket.TextMessage, message); err != nil {
-				return fmt.Errorf("write websocket: %w", err)
-			}
 		case <-ticker.C:
 			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout)); err != nil {
 				return fmt.Errorf("ping websocket: %w", err)
 			}
 		}
 	}
-}
-
-func debugOutboundMessage(message []byte) string {
-	var action struct {
-		Action string `json:"action"`
-		Echo   string `json:"echo"`
-		Params struct {
-			StreamID    string `json:"stream_id"`
-			ChunkIndex  int    `json:"chunk_index"`
-			TotalChunks int    `json:"total_chunks"`
-			IsComplete  bool   `json:"is_complete"`
-		} `json:"params"`
-	}
-	if err := json.Unmarshal(message, &action); err != nil || action.Action != "upload_file_stream" {
-		return string(message)
-	}
-	if action.Params.IsComplete {
-		return fmt.Sprintf("upload_file_stream stream_id=%s complete=true echo=%s payload_bytes=%d", action.Params.StreamID, action.Echo, len(message))
-	}
-	return fmt.Sprintf("upload_file_stream stream_id=%s chunk=%d/%d echo=%s payload_bytes=%d", action.Params.StreamID, action.Params.ChunkIndex+1, action.Params.TotalChunks, action.Echo, len(message))
 }
 
 func waitContext(ctx context.Context, duration time.Duration) bool {

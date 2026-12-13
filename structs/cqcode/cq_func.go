@@ -23,16 +23,6 @@ func CQPoke(qq int64) string {
 	return cq.toString()
 }
 
-// CQMusic Deprecated
-func CQMusic(urlType string, id int64) string {
-	data := map[string]any{
-		"type": urlType,
-		"id":   id,
-	}
-	cq := CQCode{Type: "music", Data: data}
-	return cq.toString()
-}
-
 // CQImage Deprecated
 func CQImage(file string) string {
 	data := map[string]any{
