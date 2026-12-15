@@ -42,6 +42,7 @@ type AISummarize struct {
 type VideoData struct {
 	Title        string
 	Author       string
+	SubmittedAt  int64
 	ThumbnailUrl string
 	Aid          string
 	Bvid         string
@@ -186,6 +187,7 @@ func (b *Bili) getVideoData(ctx context.Context, vid string) *VideoData {
 	type video struct {
 		Title, Pic, Bvid string
 		Aid, Cid         int64
+		SubmittedAt      int64 `json:"ctime"`
 		Owner            struct {
 			Name string
 			Mid  int64
@@ -197,7 +199,13 @@ func (b *Bili) getVideoData(ctx context.Context, vid string) *VideoData {
 		log.Printf("Video data missing or invalid: %v", err)
 		return nil
 	}
-	return &VideoData{Title: v.Title, Author: v.Owner.Name, ThumbnailUrl: v.Pic, Aid: strconv.FormatInt(v.Aid, 10), Bvid: v.Bvid, Cid: strconv.FormatInt(v.Cid, 10), Mid: strconv.FormatInt(v.Owner.Mid, 10), Playtime: b.iToS(v.Stat.View), Danmaku: b.iToS(v.Stat.Danmaku), Url: "https://www.bilibili.com/video/" + vid}
+	return &VideoData{
+		Title: v.Title, Author: v.Owner.Name, SubmittedAt: v.SubmittedAt, ThumbnailUrl: v.Pic,
+		Aid: strconv.FormatInt(v.Aid, 10), Bvid: v.Bvid,
+		Cid: strconv.FormatInt(v.Cid, 10), Mid: strconv.FormatInt(v.Owner.Mid, 10),
+		Playtime: b.iToS(v.Stat.View), Danmaku: b.iToS(v.Stat.Danmaku),
+		Url: "https://www.bilibili.com/video/" + vid,
+	}
 }
 
 func (*Bili) iToS(i int64) string {
@@ -550,6 +558,10 @@ func (v *VideoData) Segments() []bot.Segment {
 	messageArray = append(messageArray, bot.Text("av"+v.Aid+"\n"))
 	messageArray = append(messageArray, bot.Text(v.Title+"\n"))
 	messageArray = append(messageArray, bot.Text("UP: "+v.Author+"\n"))
+	if v.SubmittedAt > 0 {
+		submitted := time.Unix(v.SubmittedAt, 0).In(shanghai).Format(time.DateTime)
+		messageArray = append(messageArray, bot.Text("投稿时间: "+submitted+"\n"))
+	}
 	messageArray = append(messageArray, bot.Text("播放: "+v.Playtime+"	弹幕: "+v.Danmaku+"\n"))
 	messageArray = append(messageArray, bot.Text(v.Url+"\n\n"))
 	if v.Summary != "" {

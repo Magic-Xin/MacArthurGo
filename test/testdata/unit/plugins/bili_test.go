@@ -171,7 +171,7 @@ func checkBiliShortReply(t *testing.T, msg *bot.Message) {
 			resp.Header.Set("Location", destination)
 		case destination:
 		case "https://api.bilibili.com/x/web-interface/view?bvid=BV1UnCRzbEZD":
-			resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"aid":123,"bvid":"BV1UnCRzbEZD","title":"测试视频","owner":{"name":"测试UP"}}}`))
+			resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"aid":123,"bvid":"BV1UnCRzbEZD","title":"测试视频","owner":{"name":"测试UP"},"ctime":1704067200,"pubdate":1704070800,"stat":{"view":123,"danmaku":4}}}`))
 		default:
 			t.Fatalf("unexpected request %s", req.URL)
 		}
@@ -190,6 +190,18 @@ func checkBiliShortReply(t *testing.T, msg *bot.Message) {
 	}
 	if parts[0].Type != bot.ReplyKind || parts[0].Seq != 42 || !strings.Contains(text.String(), "测试视频") || !strings.Contains(text.String(), videoURL) {
 		t.Fatal(parts)
+	}
+	const want = "UP: 测试UP\n投稿时间: 2024-01-01 08:00:00\n播放: 123\t弹幕: 4\n"
+	if !strings.Contains(text.String(), want) {
+		t.Fatalf("unexpected submission time or line order: %q", text.String())
+	}
+}
+
+func TestBiliMissingSubmissionTime(t *testing.T) {
+	for _, part := range (&VideoData{}).Segments() {
+		if strings.Contains(part.Text, "投稿时间") {
+			t.Fatalf("unexpected submission time: %q", part.Text)
+		}
 	}
 }
 
