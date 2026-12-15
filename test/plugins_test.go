@@ -65,6 +65,8 @@ func TestBiliURLMatchers(t *testing.T) {
 	}{
 		{name: "desktop video", match: urlmatch.BiliVideoID, input: "https://www.bilibili.com/video/BV1abc", want: "BV1abc"},
 		{name: "mobile video", match: urlmatch.BiliVideoID, input: "https://m.bilibili.com/video/av123", want: "av123"},
+		{name: "localized desktop video", match: urlmatch.BiliVideoID, input: "https://www.bilibili.com/zh-Hans/video/BV1UnCRzbEZD/?p=1", want: "BV1UnCRzbEZD"},
+		{name: "localized mobile video", match: urlmatch.BiliVideoID, input: "https://m.bilibili.com/zh-Hant/video/av123", want: "av123"},
 		{name: "live room", match: urlmatch.BiliLiveRoomID, input: "https://live.bilibili.com/12345", want: "12345"},
 	}
 	for _, test := range tests {

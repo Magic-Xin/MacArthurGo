@@ -127,20 +127,38 @@ func TestSaveBiliLoginInfoRestrictsExistingFile(t *testing.T) {
 	}
 }
 
-func TestBiliMilkyMiniApp(t *testing.T) {
-	// A card-only event has no command or plain text for the plugin to match.
-	const card = `{"app":"com.tencent.miniapp_01","view":"view_8","meta":{"detail_1":{"title":"哔哩哔哩","qqdocurl":"https:\/\/b23.tv\/aB_2?share_source=qq"}}}`
-	payload, err := json.Marshal(card)
-	if err != nil {
-		t.Fatal(err)
+func TestBiliMilkyShortLink(t *testing.T) {
+	const card = `{"app":"com.tencent.miniapp_01","view":"view_8","meta":{"detail_1":{"title":"哔哩哔哩","qqdocurl":"https:\/\/b23.tv\/IKG9LUu?share_source=qq"}}}`
+	const share = "\u00a0" + `【lulu玩白银之城给男主取名JKL 难绷开局10分钟就给他扫墓了【雫るる】-哔哩哔哩】 https\://b23.tv/IKG9LUu`
+	for _, tc := range []struct {
+		kind, field, value string
+	}{
+		{"light_app", "json_payload", card},
+		{"text", "text", share},
+		{"markdown", "content", share},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			payload, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := fmt.Sprintf(`{"event_type":"message_receive","self_id":900,"data":{"message_scene":"group","peer_id":100,"sender_id":200,"message_seq":42,"segments":[{"type":%q,"data":{%q:%s}}]}}`, tc.kind, tc.field, payload)
+			msg, err := milky.DecodeEvent([]byte(event))
+			if err != nil || msg == nil || len(msg.Segments) != 1 {
+				t.Fatalf("decoded message = %+v, err = %v", msg, err)
+			}
+			if tc.kind != "text" && msg.PlainText != "" {
+				t.Fatal("non-text segment leaked into plain text")
+			}
+			checkBiliShortReply(t, msg)
+		})
 	}
-	event := fmt.Sprintf(`{"event_type":"message_receive","self_id":900,"data":{"message_scene":"group","peer_id":100,"sender_id":200,"message_seq":42,"segments":[{"type":"light_app","data":{"app_name":"com.tencent.miniapp_01","json_payload":%s}}]}}`, payload)
-	msg, err := milky.DecodeEvent([]byte(event))
-	if err != nil || msg == nil || msg.PlainText != "" {
-		t.Fatalf("decoded message = %+v, err = %v", msg, err)
-	}
+}
 
-	const videoURL = "https://www.bilibili.com/video/BV1abc"
+func checkBiliShortReply(t *testing.T, msg *bot.Message) {
+	t.Helper()
+	const videoURL = "https://www.bilibili.com/video/BV1UnCRzbEZD"
+	const destination = "https://www.bilibili.com/zh-Hans/video/BV1UnCRzbEZD/?p=1"
 	previous := essentials.HTTPClient
 	t.Cleanup(func() { essentials.HTTPClient = previous })
 	var requests []string
@@ -148,12 +166,12 @@ func TestBiliMilkyMiniApp(t *testing.T) {
 		requests = append(requests, req.URL.String())
 		resp := &http.Response{StatusCode: http.StatusOK, Request: req, Header: make(http.Header), Body: http.NoBody}
 		switch req.URL.String() {
-		case "https://b23.tv/aB_2":
+		case "https://b23.tv/IKG9LUu":
 			resp.StatusCode = http.StatusFound
-			resp.Header.Set("Location", videoURL+"?p=1")
-		case videoURL + "?p=1":
-		case "https://api.bilibili.com/x/web-interface/view?bvid=BV1abc":
-			resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"aid":123,"bvid":"BV1abc","title":"测试视频","owner":{"name":"测试UP"}}}`))
+			resp.Header.Set("Location", destination)
+		case destination:
+		case "https://api.bilibili.com/x/web-interface/view?bvid=BV1UnCRzbEZD":
+			resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"aid":123,"bvid":"BV1UnCRzbEZD","title":"测试视频","owner":{"name":"测试UP"}}}`))
 		default:
 			t.Fatalf("unexpected request %s", req.URL)
 		}
@@ -178,6 +196,8 @@ func TestBiliMilkyMiniApp(t *testing.T) {
 func TestBiliMessageLink(t *testing.T) {
 	const text = "文字里的链接 https://www.bilibili.com/video/BV1text"
 	for _, tt := range []struct{ name, card, want string }{
+		{"localized", `{"meta":{"detail_1":{"qqdocurl":"https://www.bilibili.com/zh-Hans/video/BV1UnCRzbEZD/?p=1"}}}`, "www.bilibili.com/zh-Hans/video/BV1UnCRzbEZD"},
+		{"unrelated path", `{"meta":{"detail_1":{"qqdocurl":"https://www.bilibili.com/invalid/video/BV1UnCRzbEZD/"}}}`, text},
 		{"mobile", `{"meta":{"detail_1":{"qqdocurl":"https://m.bilibili.com/video/av123?p=2"}}}`, "m.bilibili.com/video/av123"},
 		{"video", `{"meta":{"detail_1":{"url":"https://www.bilibili.com/video/BV1abc/?ref=b23.tv/other"}}}`, "www.bilibili.com/video/BV1abc"},
 		{"news", `{"meta":{"news":{"jumpUrl":"https://live.bilibili.com/1234?source=qq"}}}`, "live.bilibili.com/1234"},

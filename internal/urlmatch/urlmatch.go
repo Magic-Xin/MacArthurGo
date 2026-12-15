@@ -3,7 +3,7 @@ package urlmatch
 import "regexp"
 
 const (
-	biliVideo = `(?:(?:m|www)\.)?bilibili\.com/video/(BV[a-zA-Z0-9]+|av[0-9]+)`
+	biliVideo = `(?:(?:m|www)\.)?bilibili\.com/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?/)?video/(BV[a-zA-Z0-9]+|av[0-9]+)`
 	biliLive  = `live\.bilibili\.com/(\d+)`
 	biliShort = `(?:b23\.tv|bili2233\.cn)\\?/[\w-]+`
 )

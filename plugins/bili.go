@@ -97,7 +97,13 @@ func biliMessageLink(m *bot.Message) string {
 		JumpURL  string `json:"jumpUrl"`
 		URL      string `json:"url"`
 	}
+	var markdown []string
 	for _, segment := range m.Segments {
+		if segment.Type == bot.MarkdownKind {
+			// Keep Markdown out of command parsing and other plugins' plain text.
+			markdown = append(markdown, segment.Text)
+			continue
+		}
 		if segment.Type != bot.AppKind {
 			continue
 		}
@@ -117,6 +123,9 @@ func biliMessageLink(m *bot.Message) string {
 				}
 			}
 		}
+	}
+	if len(markdown) > 0 {
+		return m.PlainText + "\n" + strings.Join(markdown, "\n")
 	}
 	return m.PlainText
 }

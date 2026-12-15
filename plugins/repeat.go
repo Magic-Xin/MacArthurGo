@@ -49,7 +49,7 @@ func (r *Repeat) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 	}
 
 	for _, s := range message {
-		if s.Type == bot.AppKind || s.Type == bot.ForwardKind {
+		if s.Type == bot.AppKind || s.Type == bot.ForwardKind || s.Type == bot.MarkdownKind {
 			return
 		}
 	}

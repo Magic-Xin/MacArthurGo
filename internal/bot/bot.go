@@ -68,6 +68,7 @@ const (
 	VideoKind      Kind = "video"
 	ForwardKind    Kind = "forward"
 	AppKind        Kind = "light_app"
+	MarkdownKind   Kind = "markdown"
 )
 
 type Segment struct {

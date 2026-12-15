@@ -20,6 +20,7 @@ type incoming struct {
 	Type string `json:"type"`
 	Data struct {
 		Text     string `json:"text"`
+		Content  string `json:"content"`
 		UserID   int64  `json:"user_id"`
 		Seq      int64  `json:"message_seq"`
 		Face     string `json:"face_id"`
@@ -116,6 +117,8 @@ func (m incomingMessage) normalize(self int64) bot.Message {
 		switch seg.Type {
 		case bot.TextKind:
 			seg.Text = d.Text
+		case bot.MarkdownKind:
+			seg.Text = d.Content
 		case bot.MentionKind:
 			seg.UserID = d.UserID
 		case bot.MentionAllKind:
