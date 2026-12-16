@@ -21,6 +21,25 @@ func signerMessage(scene bot.Scene, cmd string) *bot.Message {
 	return m
 }
 
+func TestFormatSignTime(t *testing.T) {
+	for ns, want := range map[uint64]string{
+		0:              "0ns",
+		999:            "999ns",
+		1_000:          "1µs",
+		1_800:          "1.8µs",
+		999_999:        "999.999µs",
+		1_000_000:      "1ms",
+		999_999_999:    "999.999999ms",
+		1_000_000_000:  "1s",
+		60_000_000_000: "60s",
+		60_000_000_001: "60.000000001s",
+	} {
+		if got := formatSignTime(ns); got != want {
+			t.Errorf("formatSignTime(%d) = %q, want %q", ns, got, want)
+		}
+	}
+}
+
 func TestSignerCommands(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,9 +49,9 @@ func TestSignerCommands(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /prefix/api/sign/info":
-			fmt.Fprint(w, `{"count":37659761,"p05_ns":1800,"p50_ns":1900,"p95_ns":2000,"uptime_seconds":1267394}`)
+			fmt.Fprint(w, `{"count":37659761,"p05_ns":850,"p50_ns":1900,"p95_ns":2250000,"uptime_seconds":1267394}`)
 		case "POST /prefix/api/sign/self-test":
-			fmt.Fprint(w, `{"version":54395,"origin":"245678ab0987","signed":"567230c67d0000","time_cost_ns":2100}`)
+			fmt.Fprint(w, `{"version":54395,"origin":"245678ab0987","signed":"567230c67d0000","time_cost_ns":1250000000}`)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
@@ -41,8 +60,8 @@ func TestSignerCommands(t *testing.T) {
 	plugin := newSignerPlugin(base.SignServerConfig{Address: srv.URL + "/prefix/", AuthToken: "private"})
 	for _, scene := range []bot.Scene{bot.Group, bot.Friend} {
 		for cmd, want := range map[string]string{
-			"/signer info": "SecSign:\n  Count: 37659761\n  AvgTimeCost:\n    [P05]: 1800ns\n    [P50]: 1900ns\n    [P95]: 2000ns\nUptime: 14d 16h 3m 14s",
-			"/sign":        "Origin: 245678ab0987\nSigned: 567230c67d0000\nTimeCost: 2100ns",
+			"/signer": "SecSign:\n  Count: 37659761\n  AvgTimeCost:\n    [P05]: 850ns\n    [P50]: 1.9µs\n    [P95]: 2.25ms\nUptime: 14d 16h 3m 14s",
+			"/sign":   "Origin: 245678ab0987\nSigned: 567230c67d0000\nTimeCost: 1.25s",
 		} {
 			api := &chatAPI{}
 			m := signerMessage(scene, cmd)
@@ -54,14 +73,14 @@ func TestSignerCommands(t *testing.T) {
 		}
 	}
 	api := &chatAPI{}
-	for _, cmd := range []string{"/signer", "/signer other", "/signer info extra", "/sign hello", "/signature"} {
+	for _, cmd := range []string{"/signer info", "/signer other", "/signer info extra", "/sign hello", "/signature"} {
 		plugin.ReceiveMessage(signerMessage(bot.Group, cmd), api.session(t))
 	}
 	disabled := newSignerPlugin(base.SignServerConfig{})
 	if disabled != nil {
 		t.Fatal("registered without a server")
 	}
-	for _, cmd := range []string{"/signer info", "/sign"} {
+	for _, cmd := range []string{"/signer", "/sign"} {
 		disabled.ReceiveMessage(signerMessage(bot.Friend, cmd), api.session(t))
 	}
 	if len(api.sent) != 0 || calls.Load() != 4 {
@@ -75,8 +94,8 @@ func TestSignerErrorReply(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"/signer info", 401, "secret"},
-		{"/signer info", 200, "{}"},
+		{"/signer", 401, "secret"},
+		{"/signer", 200, "{}"},
 		{"/sign", 200, `{"origin":"secret","signed":"aa","time_cost_ns":1}`},
 		{"/sign", 200, strings.Repeat("x", 4097)},
 	} {

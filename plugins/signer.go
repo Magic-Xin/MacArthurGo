@@ -46,16 +46,15 @@ func newSignerPlugin(cfg base.SignServerConfig) *signerPlugin {
 }
 
 func (s *signerPlugin) ReceiveMessage(m *bot.Message, send bot.Session) {
-	if s == nil || s.address == "" {
+	if s == nil || s.address == "" || len(essentials.SplitArgument(m.Args)) != 0 {
 		return
 	}
-	args := essentials.SplitArgument(m.Args)
 	var text string
 	var err error
-	switch {
-	case m.Command == "/signer" && len(args) == 1 && args[0] == "info":
+	switch m.Command {
+	case "/signer":
 		text, err = s.info(send.Ctx)
-	case m.Command == "/sign" && len(args) == 0:
+	case "/sign":
 		text, err = s.selfTest(send.Ctx)
 	default:
 		return
@@ -97,6 +96,18 @@ func (s *signerPlugin) request(ctx context.Context, method, path string, out any
 	return json.Unmarshal(data, out)
 }
 
+func formatSignTime(ns uint64) string {
+	if ns == 0 {
+		return "0ns"
+	}
+	if ns < uint64(time.Minute) {
+		return time.Duration(ns).String()
+	}
+	// Keep long timings in seconds instead of switching to minutes or hours.
+	seconds := fmt.Sprintf("%d.%09d", ns/1e9, ns%1e9)
+	return strings.TrimSuffix(strings.TrimRight(seconds, "0"), ".") + "s"
+}
+
 func (s *signerPlugin) info(ctx context.Context) (string, error) {
 	var info struct {
 		Count  *uint64 `json:"count"`
@@ -112,8 +123,9 @@ func (s *signerPlugin) info(ctx context.Context) (string, error) {
 		return "", errors.New("incomplete signserver stats")
 	}
 	u := *info.Uptime
-	return fmt.Sprintf("SecSign:\n  Count: %d\n  AvgTimeCost:\n    [P05]: %dns\n    [P50]: %dns\n    [P95]: %dns\nUptime: %dd %dh %dm %ds",
-		*info.Count, *info.P05, *info.P50, *info.P95, u/86400, u/3600%24, u/60%60, u%60), nil
+	return fmt.Sprintf("SecSign:\n  Count: %d\n  AvgTimeCost:\n    [P05]: %s\n    [P50]: %s\n    [P95]: %s\nUptime: %dd %dh %dm %ds",
+		*info.Count, formatSignTime(*info.P05), formatSignTime(*info.P50), formatSignTime(*info.P95),
+		u/86400, u/3600%24, u/60%60, u%60), nil
 }
 
 func (s *signerPlugin) selfTest(ctx context.Context) (string, error) {
@@ -134,5 +146,5 @@ func (s *signerPlugin) selfTest(ctx context.Context) (string, error) {
 	if _, err := hex.DecodeString(result.Signed); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Origin: %s\nSigned: %s\nTimeCost: %dns", result.Origin, result.Signed, *result.TimeCost), nil
+	return fmt.Sprintf("Origin: %s\nSigned: %s\nTimeCost: %s", result.Origin, result.Signed, formatSignTime(*result.TimeCost)), nil
 }

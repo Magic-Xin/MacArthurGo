@@ -26,8 +26,10 @@ Set the top-level `signserver` field to the NTSignServerGo base URL, for example
 
 Omit the field or leave the address empty to disable both commands. When enabled, the bot quotes the original message in groups and private chats. Use a private network or HTTPS with authentication. The Milky token is independent.
 
-- `/signer info` shows the lifetime success count, P05/P50/P95 timings for up to 4096 recent successful business signatures in nanoseconds, and server uptime.
+- `/signer` shows the lifetime success count, P05/P50/P95 timings for up to 4096 recent successful business signatures, and server uptime.
 - `/sign` shows the random input, signature and signing time of a server-side self-test. It uses the last successful business version (54395 at startup) without changing account state or statistics. It accepts no user input.
+
+Both commands display each signing time in ns, µs, ms or s according to its magnitude. Uptime stays in days, hours, minutes and seconds.
 
 ## Migration notes
 
