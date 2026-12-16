@@ -28,6 +28,7 @@ func RegisterAll() error {
 		{name: "poke", fn: registerPoke},
 		{name: "repeat", fn: registerRepeat},
 		{name: "roll", fn: registerRoll},
+		{name: "signer", fn: registerSigner},
 		{name: "statics", fn: registerStatics},
 	}
 	for _, registration := range registrations {

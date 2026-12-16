@@ -48,6 +48,8 @@ func TestLoadConfig_Invalid(t *testing.T) {
 		want    string
 	}{
 		{name: "address", content: `{"address":"ws://127.0.0.1"}`, want: "http:// or https://"},
+		{name: "signserver credentials", content: `{"address":"http://localhost","signserver":"https://user:pass@example.com"}`, want: "signserver.address"},
+		{name: "signserver scheme", content: `{"address":"http://localhost","signserver":{"address":"file:///tmp"}}`, want: "signserver.address"},
 		{name: "probability", content: `{"address":"http://127.0.0.1","plugins":{"repeat":{"probability":1.1}}}`, want: "probability"},
 		{name: "soutubot timeout", content: `{"address":"http://127.0.0.1","plugins":{"picSearch":{"soutuBot":{"timeoutSeconds":-1}}}}`, want: "soutuBot.timeoutSeconds"},
 		{name: "soutubot threshold", content: `{"address":"http://127.0.0.1","plugins":{"picSearch":{"soutuBot":{"similarityThreshold":101}}}}`, want: "soutuBot.similarityThreshold"},
@@ -67,6 +69,30 @@ func TestLoadConfig_Invalid(t *testing.T) {
 				t.Fatalf("LoadConfig() error = %v, want substring %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestSignServerConfig(t *testing.T) {
+	old := base.Config
+	t.Cleanup(func() { base.Config = old })
+	for _, tc := range []struct{ setting, address, token string }{
+		{`""`, "", ""},
+		{`"http://localhost:8081"`, "http://localhost:8081", ""},
+		{`{"address":"https://example.org/prefix","authToken":"sample"}`, "https://example.org/prefix", "sample"},
+	} {
+		path := writeTestConfig(t, `{"address":"http://localhost","signserver":`+tc.setting+`}`)
+		if err := base.LoadConfig(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := base.Config.UpdateConfig(); err != nil {
+			t.Fatal(err)
+		}
+		if err := base.LoadConfig(path); err != nil {
+			t.Fatal(err)
+		}
+		if got := base.Config.SignServer; got.Address != tc.address || got.AuthToken != tc.token {
+			t.Fatal("signserver config changed during round trip")
+		}
 	}
 }
 

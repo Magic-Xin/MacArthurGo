@@ -23,6 +23,21 @@ var Config = &Configuration{}
 
 const defaultSoutuBotSimilarityThreshold = 45.0
 
+type SignServerConfig struct {
+	Address   string `json:"address"`
+	AuthToken string `json:"authToken"`
+}
+
+// A bare base URL is sufficient for servers without a Bearer token.
+func (s *SignServerConfig) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		*s = SignServerConfig{}
+		return json.Unmarshal(data, &s.Address)
+	}
+	type settings SignServerConfig
+	return json.Unmarshal(data, (*settings)(s))
+}
+
 // Configuration contains all runtime settings loaded from config.json.
 // Runtime-only fields are excluded from JSON serialization.
 type Configuration struct {
@@ -30,13 +45,14 @@ type Configuration struct {
 	ConfigPath string       `json:"-"`
 	StartTime  int64        `json:"-"`
 
-	Debug          bool    `json:"debug"`
-	Address        string  `json:"address"`
-	AuthToken      string  `json:"authToken"`
-	Admin          int64   `json:"admin"`
-	UpdateUrl      string  `json:"updateUrl"`
-	UpdateInterval int64   `json:"updateInterval"`
-	BannedList     []int64 `json:"bannedList"`
+	SignServer     SignServerConfig `json:"signserver"`
+	Debug          bool             `json:"debug"`
+	Address        string           `json:"address"`
+	AuthToken      string           `json:"authToken"`
+	Admin          int64            `json:"admin"`
+	UpdateUrl      string           `json:"updateUrl"`
+	UpdateInterval int64            `json:"updateInterval"`
+	BannedList     []int64          `json:"bannedList"`
 	Plugins        struct {
 		Corpus struct {
 			Enable bool `json:"enable"`
@@ -240,15 +256,23 @@ func ServerDirectory(dir string) (string, error) {
 	return path.Clean(dir), nil
 }
 
+func validBaseURL(address string) bool {
+	parsed, err := url.Parse(address)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.Hostname() != "" && parsed.User == nil && parsed.RawQuery == "" &&
+		!parsed.ForceQuery && parsed.Fragment == "" && address == strings.TrimSpace(address)
+}
+
 // Validate catches invalid settings before background workers start.
 func (c *Configuration) Validate() error {
-	address := strings.TrimSpace(c.Address)
-	if address == "" {
+	if strings.TrimSpace(c.Address) == "" {
 		return errors.New("address is required")
 	}
-	parsed, err := url.Parse(address)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || address != c.Address {
+	if !validBaseURL(c.Address) {
 		return fmt.Errorf("address must be a Milky http:// or https:// base URL without credentials, query or fragment")
+	}
+	if address := strings.TrimSpace(c.SignServer.Address); address != "" && !validBaseURL(c.SignServer.Address) {
+		return errors.New("signserver.address must be an http:// or https:// base URL without credentials, query or fragment")
 	}
 	if c.UpdateInterval < 0 {
 		return errors.New("updateInterval cannot be negative")

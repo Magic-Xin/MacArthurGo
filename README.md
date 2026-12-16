@@ -11,6 +11,24 @@ Use the Go toolchain specified in `go.mod` with CGO enabled and a C/C++ compiler
 3. Set `authToken` to the raw access token if authentication is enabled. The client uses a Bearer header on both transports. Set `admin` to your QQ number, review plugin permissions and enable the plugins you need. Keep `updateUrl` empty during migration.
 4. Start with `go run . config.v2.json`. Without a path the default is `config.json`. Check `/info` and `/help` before enabling additional plugins.
 
+## Optional SignServer commands
+
+Set the top-level `signserver` field to the NTSignServerGo base URL, for example `"signserver": "http://127.0.0.1:8081"`. For a server started with `-api-token`, use a separate configuration object with its raw token.
+
+```json
+{
+  "signserver": {
+    "address": "https://sign.example.org",
+    "authToken": "replace-with-signserver-token"
+  }
+}
+```
+
+Omit the field or leave the address empty to disable both commands. When enabled, the bot quotes the original message in groups and private chats. Use a private network or HTTPS with authentication. The Milky token is independent.
+
+- `/signer info` shows the lifetime success count, P05/P50/P95 timings for up to 4096 recent successful business signatures in nanoseconds, and server uptime.
+- `/sign` shows the random input, signature and signing time of a server-side self-test. It uses the last successful business version (54395 at startup) without changing account state or statistics. It accepts no user input.
+
 ## Migration notes
 
 - V2 handles group and friend messages. Temporary chats and self messages are ignored. Music has been removed.
