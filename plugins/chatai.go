@@ -114,6 +114,10 @@ func newChatAIPlugin() (*essentials.Plugin, error) {
 		}
 	}
 	chatAI := ChatAI{
+		limits: chatRateLimits{
+			userRPM:  base.Config.Plugins.ChatAI.UserRPM,
+			groupRPM: base.Config.Plugins.ChatAI.GroupRPM,
+		},
 		historyTTL:   ttl,
 		ChatGPT:      &chatGPT,
 		QWen:         &qWen,

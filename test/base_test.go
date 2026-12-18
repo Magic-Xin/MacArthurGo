@@ -32,6 +32,9 @@ func TestLoadConfig_Valid(t *testing.T) {
 	if base.Config.Plugins.ChatAI.HistoryHours != 24 {
 		t.Fatal("expected default conversation expiry")
 	}
+	if chat := base.Config.Plugins.ChatAI; chat.UserRPM != 1 || chat.GroupRPM != 3 {
+		t.Fatalf("unexpected default RPM: user=%d group=%d", chat.UserRPM, chat.GroupRPM)
+	}
 	if grok := base.Config.Plugins.ChatAI.Grok; grok.Enable || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "high" {
 		t.Fatal("unexpected Grok defaults for existing configurations")
 	}
@@ -40,6 +43,34 @@ func TestLoadConfig_Valid(t *testing.T) {
 	}
 	if threshold := base.Config.Plugins.PicSearch.SoutuBot.SimilarityThreshold; threshold != 45 {
 		t.Fatalf("SoutuBot similarity threshold = %.2f, want 45", threshold)
+	}
+}
+
+func TestChatAIRPMConfig(t *testing.T) {
+	previous := base.Config
+	t.Cleanup(func() { base.Config = previous })
+	for _, tc := range []struct {
+		settings    string
+		user, group int
+	}{
+		{`{"userRPM":2}`, 2, 3},
+		{`{"groupRPM":5}`, 1, 5},
+		{`{"userRPM":3,"groupRPM":10}`, 3, 10},
+		{`{"userRPM":0,"groupRPM":0}`, 1, 3},
+	} {
+		path := writeTestConfig(t, `{"address":"http://localhost","plugins":{"chatAI":`+tc.settings+`}}`)
+		if err := base.LoadConfig(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := base.Config.UpdateConfig(); err != nil {
+			t.Fatal(err)
+		}
+		if err := base.LoadConfig(path); err != nil {
+			t.Fatal(err)
+		}
+		if chat := base.Config.Plugins.ChatAI; chat.UserRPM != tc.user || chat.GroupRPM != tc.group {
+			t.Fatalf("%s: got RPM user=%d group=%d", tc.settings, chat.UserRPM, chat.GroupRPM)
+		}
 	}
 }
 
@@ -59,6 +90,8 @@ func TestLoadConfig_Invalid(t *testing.T) {
 		{name: "jm password", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"enable":true}}}`, want: "jm.pdfPassword"},
 		{name: "jm remote directory", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"serverDataDir":"relative"}}}`, want: "serverDataDir"},
 		{name: "AI history", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"historyHours":-1}}}`, want: "historyHours"},
+		{name: "AI user RPM", content: `{"address":"http://localhost","plugins":{"chatAI":{"userRPM":-1}}}`, want: "chatAI.userRPM"},
+		{name: "AI group RPM", content: `{"address":"http://localhost","plugins":{"chatAI":{"groupRPM":-1}}}`, want: "chatAI.groupRPM"},
 		{name: "Grok effort", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"grok":{"reasoningEffort":"none"}}}}`, want: "grok.reasoningEffort"},
 		{name: "jm workers", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"chapterWorkers":-1}}}`, want: "jm.chapterWorkers"},
 		{name: "trailing value", content: `{"address":"http://127.0.0.1"} {}`, want: "multiple JSON values"},

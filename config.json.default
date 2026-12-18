@@ -125,6 +125,8 @@
     "chatAI": {
       "historyHours": 24,
       "enable": false,
+      "userRPM": 1,
+      "groupRPM": 3,
       "groupWhitelist": [],
       "groupProviders": {},
       "userWhitelist": [],

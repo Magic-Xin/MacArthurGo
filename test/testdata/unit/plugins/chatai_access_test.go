@@ -70,11 +70,6 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 		t.Fatal("whitelisted user denied")
 	}
 	request(201, 0, question...)
-	request(201, 100, question...)
-	if len(api.refs) != 5 {
-		t.Fatal("whitelisted user limited before the third request")
-	}
-	request(201, 0, question...)
 	limited := api.last(t)
 	if len(limited) != 2 || limited[0].Seq != 1 || !strings.HasPrefix(limited[1].Text, "已超出个人 RPM") {
 		t.Fatal(limited)
@@ -96,7 +91,7 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 		t.Fatalf("reloaded group and user whitelists = %v and %v", chat.GroupWhitelist, chat.UserWhitelist)
 	}
 	request(1234567890, 0, question...)
-	if len(api.refs) != 6 || api.refs[5].Scene != bot.Friend {
+	if len(api.refs) != 4 || api.refs[3].Scene != bot.Friend {
 		t.Fatal("private access lost")
 	}
 }
@@ -184,13 +179,13 @@ func TestChatAIGroupProviderSwitches(t *testing.T) {
 	}
 	// A denied request cannot start a quote lookup or consume the user's RPM.
 	before := len(api.sent)
-	for _, cmd := range []string{"/gr", "/custom", "/custom", "/custom"} {
+	for _, cmd := range []string{"/gr", "/custom"} {
 		m := message(200, 102, cmd+" question")
 		m.Segments = append([]bot.Segment{bot.Reply(42)}, m.Segments...)
 		m.Parse()
 		c.ReceiveMessage(m, api.session(t))
 	}
-	if len(api.refs) != 3 || len(api.sent) != before+3 || !strings.Contains(api.last(t)[1].Text, "引用消息") {
+	if len(api.refs) != 1 || len(api.sent) != before+1 || !strings.Contains(api.last(t)[1].Text, "引用消息") {
 		t.Fatalf("unexpected lookups or replies: %v %v", api.refs, api.sent)
 	}
 	for provider, cmd := range map[string]string{"chatgpt": "/c", "qwen": "/q", "github": "/4o", "grok": "/gr"} {
@@ -237,7 +232,14 @@ func TestChatAIWhitelistWriteFailureKeepsPriorAccess(t *testing.T) {
 }
 
 func TestChatAIRateLimitsChargeBothBucketsOnlyOnAcceptance(t *testing.T) {
-	var limits chatRateLimits
+	cfg := useChatTestConfig(t)
+	cfg.Plugins.ChatAI.UserRPM = 3
+	cfg.Plugins.ChatAI.GroupRPM = 10
+	plugin, err := newChatAIPlugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := &plugin.Handler.(*ChatAI).limits
 	start := time.Unix(1000, 0)
 	check := func(seconds int, user, group int64, wantUser, wantGroup int) {
 		t.Helper()
@@ -290,7 +292,7 @@ func TestChatAIGroupRateLimitRepliesToCommand(t *testing.T) {
 		t.Run(test.scope, func(t *testing.T) {
 			start := time.Now()
 			groupWait := 6 * time.Second
-			plugin := &ChatAI{FullArgs: []string{"/q"}}
+			plugin := &ChatAI{FullArgs: []string{"/q"}, limits: chatRateLimits{userRPM: 3, groupRPM: 10}}
 			for i := range 10 {
 				user := int64(300 + i)
 				if test.userWait > 0 && i < 3 {

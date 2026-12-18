@@ -24,6 +24,11 @@ var Config = &Configuration{}
 
 const defaultSoutuBotSimilarityThreshold = 45.0
 
+const (
+	DefaultChatUserRPM  = 1
+	DefaultChatGroupRPM = 3
+)
+
 type SignServerConfig struct {
 	Address   string `json:"address"`
 	AuthToken string `json:"authToken"`
@@ -152,6 +157,8 @@ type Configuration struct {
 		ChatAI struct {
 			HistoryHours   int                       `json:"historyHours"`
 			Enable         bool                      `json:"enable"`
+			UserRPM        int                       `json:"userRPM"`
+			GroupRPM       int                       `json:"groupRPM"`
 			GroupWhitelist []int64                   `json:"groupWhitelist"`
 			GroupProviders map[int64]map[string]bool `json:"groupProviders,omitempty"`
 			UserWhitelist  []int64                   `json:"userWhitelist"`
@@ -221,7 +228,14 @@ func LoadConfig(configPath string) error {
 	if err := ensureJSONEOF(decoder); err != nil {
 		return fmt.Errorf("decode config %q: %w", configPath, err)
 	}
-	grok := &loaded.Plugins.ChatAI.Grok
+	chat := &loaded.Plugins.ChatAI
+	if chat.UserRPM == 0 {
+		chat.UserRPM = DefaultChatUserRPM
+	}
+	if chat.GroupRPM == 0 {
+		chat.GroupRPM = DefaultChatGroupRPM
+	}
+	grok := &chat.Grok
 	if len(grok.Args) == 0 {
 		grok.Args = []string{"/gr"}
 	}
@@ -307,6 +321,13 @@ func (c *Configuration) Validate() error {
 	}
 	if h := c.Plugins.ChatAI.HistoryHours; h < 0 || h > 8760 {
 		return errors.New("plugins.chatAI.historyHours must be between 0 and 8760")
+	}
+	// Each request must advance the refill deadline by at least one nanosecond.
+	if rpm := c.Plugins.ChatAI.UserRPM; rpm < 0 || int64(rpm) > time.Minute.Nanoseconds() {
+		return errors.New("plugins.chatAI.userRPM is outside the supported range")
+	}
+	if rpm := c.Plugins.ChatAI.GroupRPM; rpm < 0 || int64(rpm) > time.Minute.Nanoseconds() {
+		return errors.New("plugins.chatAI.groupRPM is outside the supported range")
 	}
 	switch c.Plugins.ChatAI.Grok.ReasoningEffort {
 	case "", "low", "medium", "high", "xhigh":

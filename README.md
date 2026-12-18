@@ -90,6 +90,10 @@ Group membership in `plugins.chatAI.groupWhitelist` supplies the default. Per-gr
 
 The administrator and users granted access with `/chatai add` keep their individual access across groups and in private chats. Use `/chatai del` to remove an individual grant. Only the administrator can change these settings. `/aihelp` and `/ai帮助` show the providers available to the caller.
 
+### ChatAI rate limits
+
+Set `plugins.chatAI.userRPM` and `plugins.chatAI.groupRPM` to positive integers and restart the bot. Missing or zero values default independently to 1 request per minute per user and 3 per group. All models share these limits. Each user's quota spans private chats and groups. A group request needs both quotas to be available. Each quota starts full and recovers one request every `60 / RPM` seconds.
+
 ### Gemini
 
 - `/gp question` uses `gemini-4-neon`; `/gf question` uses `gemini-4-hydrogen`.

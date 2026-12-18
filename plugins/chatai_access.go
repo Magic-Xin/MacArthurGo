@@ -4,6 +4,7 @@ import (
 	"MacArthurGo/base"
 	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
+	"cmp"
 	"fmt"
 	"log"
 	"slices"
@@ -158,17 +159,14 @@ func chatAccessArgs(message []bot.Segment, group bool) []string {
 	return args
 }
 
-const (
-	chatUserRPM  = 3
-	chatGroupRPM = 10
-)
-
 type chatRateKey struct {
 	id    int64
 	group bool
 }
 
 type chatRateLimits struct {
+	userRPM    int
+	groupRPM   int
 	mu         sync.Mutex
 	refillAt   map[chatRateKey]time.Time
 	lastPruned time.Time
@@ -192,22 +190,22 @@ func (limits *chatRateLimits) take(message *bot.Message, now time.Time) (userWai
 	}
 
 	// refillAt is when a bucket would be full again with no more requests.
-	nextRefill := func(key chatRateKey, interval time.Duration) time.Time {
+	nextRefill := func(key chatRateKey, rpm int) time.Time {
 		refillAt := limits.refillAt[key]
 		if refillAt.Before(now) {
 			refillAt = now
 		}
-		return refillAt.Add(interval)
+		return refillAt.Add(time.Minute / time.Duration(rpm))
 	}
 	deadline := now.Add(time.Minute)
 	user := chatRateKey{id: message.UserID}
-	userRefill := nextRefill(user, time.Minute/chatUserRPM)
+	userRefill := nextRefill(user, cmp.Or(limits.userRPM, base.DefaultChatUserRPM))
 	userWait = max(0, userRefill.Sub(deadline))
 	group := chatRateKey{id: message.GroupID, group: true}
 	isGroup := message.Scene == "group"
 	var groupRefill time.Time
 	if isGroup {
-		groupRefill = nextRefill(group, time.Minute/chatGroupRPM)
+		groupRefill = nextRefill(group, cmp.Or(limits.groupRPM, base.DefaultChatGroupRPM))
 		groupWait = max(0, groupRefill.Sub(deadline))
 	}
 	if userWait > 0 || groupWait > 0 {
