@@ -10,7 +10,6 @@ func RegisterBuiltins() error {
 	}{
 		{name: "ban", fn: registerBan},
 		{name: "info", fn: registerInfo},
-		{name: "update", fn: registerUpdate},
 	}
 	for _, registration := range registrations {
 		if err := registration.fn(); err != nil {

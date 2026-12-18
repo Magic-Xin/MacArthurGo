@@ -119,18 +119,6 @@ func TestRegister_RejectsDuplicateName(t *testing.T) {
 	}
 }
 
-func TestUpdate_IgnoresNonCommandMessages(t *testing.T) {
-	oldConfig, oldBranch := base.Config, base.Branch
-	base.Config = &base.Configuration{UpdateUrl: "https://example.com/"}
-	base.Branch = "Release"
-	t.Cleanup(func() {
-		base.Config = oldConfig
-		base.Branch = oldBranch
-	})
-
-	(&essentials.Update{}).ReceiveMessage(&bot.Message{Command: ""}, bot.Session{})
-}
-
 func TestRegisterAll_ExplicitStartup(t *testing.T) {
 	const helperEnv = "MACARTHURGO_REGISTER_ALL_HELPER"
 	if os.Getenv(helperEnv) == "1" {
@@ -140,8 +128,8 @@ func TestRegisterAll_ExplicitStartup(t *testing.T) {
 			t.Fatalf("RegisterAll() error = %v", err)
 		}
 		t.Cleanup(essentials.StopPlugins)
-		if got := essentials.PluginCount(); got != 15 {
-			t.Fatalf("PluginCount() = %d, want 15", got)
+		if got := essentials.PluginCount(); got != 14 {
+			t.Fatalf("PluginCount() = %d, want 14", got)
 		}
 		return
 	}

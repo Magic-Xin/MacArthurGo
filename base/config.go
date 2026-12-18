@@ -46,15 +46,13 @@ type Configuration struct {
 	ConfigPath string       `json:"-"`
 	StartTime  int64        `json:"-"`
 
-	SignServer     SignServerConfig `json:"signserver"`
-	Debug          bool             `json:"debug"`
-	Address        string           `json:"address"`
-	AuthToken      string           `json:"authToken"`
-	Admin          int64            `json:"admin"`
-	UpdateUrl      string           `json:"updateUrl"`
-	UpdateInterval int64            `json:"updateInterval"`
-	BannedList     []int64          `json:"bannedList"`
-	Plugins        struct {
+	SignServer SignServerConfig `json:"signserver"`
+	Debug      bool             `json:"debug"`
+	Address    string           `json:"address"`
+	AuthToken  string           `json:"authToken"`
+	Admin      int64            `json:"admin"`
+	BannedList []int64          `json:"bannedList"`
+	Plugins    struct {
 		Corpus struct {
 			Enable bool `json:"enable"`
 			Rules  []struct {
@@ -288,9 +286,6 @@ func (c *Configuration) Validate() error {
 	}
 	if address := strings.TrimSpace(c.SignServer.Address); address != "" && !validBaseURL(c.SignServer.Address) {
 		return errors.New("signserver.address must be an http:// or https:// base URL without credentials, query or fragment")
-	}
-	if c.UpdateInterval < 0 {
-		return errors.New("updateInterval cannot be negative")
 	}
 	if p := c.Plugins.Repeat.Probability; p < 0 || p > 1 {
 		return errors.New("plugins.repeat.probability must be between 0 and 1")

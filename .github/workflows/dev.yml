@@ -89,7 +89,6 @@ jobs:
         shell: bash
         run: |
           upload_time="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-          printf '{"version":"%s","upload_time":"%s"}\n' "$GITHUB_SHA" "$upload_time" > out/version.json
           printf 'Release created at %s\nCommit: %s\nLatest build from %s\n' "$upload_time" "$GITHUB_SHA" "$GITHUB_REF_NAME" > release.txt
 
       - name: Update prerelease tag

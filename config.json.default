@@ -7,8 +7,6 @@
   "address": "http://127.0.0.1:3000",
   "authToken": "",
   "admin": 0,
-  "updateUrl": "",
-  "updateInterval": 86400,
   "bannedList": [],
   "plugins": {
     "corpus": {

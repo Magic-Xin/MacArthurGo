@@ -8,7 +8,7 @@ Use the Go toolchain specified in `go.mod` with CGO enabled and a C/C++ compiler
 
 1. Copy `config.json.default` to `config.v2.json`. Keep the old configuration for rollback. A separate working directory also isolates the database and plugin state.
 2. Set `address` to the Milky HTTP(S) base URL, for example `http://127.0.0.1:3000` or `https://bot.example.org/milky`. A path prefix is supported. The client appends `/event` for WebSocket events and `/api/<method>` for HTTP calls. Old OneBot WebSocket addresses are rejected.
-3. Set `authToken` to the raw access token if authentication is enabled. The client uses a Bearer header on both transports. Set `admin` to your QQ number, review plugin permissions and enable the plugins you need. Keep `updateUrl` empty during migration.
+3. Set `authToken` to the raw access token if authentication is enabled. The client uses a Bearer header on both transports. Set `admin` to your QQ number, review plugin permissions and enable the plugins you need.
 4. Start with `go run . config.v2.json`. Without a path the default is `config.json`. Check `/info` and `/help` before enabling additional plugins.
 
 ## Optional SignServer commands
@@ -60,7 +60,6 @@ go run ./test/runner -race -count=1
   - Help
   - Info
   - Database (sqlite3)
-  - Update notifications (optional)
 - Chat AI
   - ChatGPT
   - Alibaba QianWen

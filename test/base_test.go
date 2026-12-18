@@ -15,7 +15,6 @@ func TestLoadConfig_Valid(t *testing.T) {
 
 	path := writeTestConfig(t, `{
 		"address": "http://127.0.0.1:3001",
-		"updateInterval": 60,
 		"plugins": {
 			"repeat": {"probability": 0.4, "commonProbability": 0.01},
 			"picSearch": {"ascii2d": {"timeoutSeconds": 90}}
@@ -165,7 +164,7 @@ func TestDefaultV2Configuration(t *testing.T) {
 	if err := base.LoadConfig(filepath.Join("..", "config.json.default")); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(base.Config.Address, "http://") || base.Config.UpdateUrl != "" {
+	if !strings.HasPrefix(base.Config.Address, "http://") {
 		t.Fatal("unexpected V2 default endpoint")
 	}
 	if grok := base.Config.Plugins.ChatAI.Grok; !grok.Enable || grok.APIKey != "" || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "high" {
