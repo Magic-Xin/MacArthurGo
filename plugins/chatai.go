@@ -146,7 +146,7 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		return
 	}
 
-	if len(messageStruct.Args) < 1 || !chatAccessAllowed(messageStruct) {
+	if len(messageStruct.Args) < 1 {
 		return
 	}
 	var help string
@@ -155,6 +155,8 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		if help == "" {
 			return
 		}
+	} else if !c.chatAccessAllowed(messageStruct) {
+		return
 	}
 	userWait, groupWait := c.limits.take(messageStruct, time.Now())
 	if userWait > 0 || groupWait > 0 {
@@ -184,21 +186,21 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 
 func (c *ChatAI) chatHelp(m *bot.Message) string {
 	var text string
-	if c.ChatGPT != nil && c.ChatGPT.Enabled {
+	if c.ChatGPT != nil && c.ChatGPT.Enabled && chatProviderAllowed(m, "chatgpt") {
 		text += fmt.Sprintf("ChatGPT:\n%s: %s\n\n", c.ChatGPT.Model, c.ChatGPT.Args)
 	}
-	if c.QWen != nil && c.QWen.Enabled {
+	if c.QWen != nil && c.QWen.Enabled && chatProviderAllowed(m, "qwen") {
 		text += fmt.Sprintf("QWen:\n%s: %s\n\n", c.QWen.Model, c.QWen.Args)
 	}
-	if c.Gemini != nil && c.Gemini.Enabled {
+	if c.Gemini != nil && c.Gemini.Enabled && chatProviderAllowed(m, "gemini") {
 		text += fmt.Sprintf("Gemini:\n%s: %s\n%s: %s\n%s: %s\nThinking: %s %s 后可选 low、mid/medium、high，默认 medium\n\n",
 			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["flash"])
 	}
-	if c.Grok.Enabled {
+	if c.Grok.Enabled && chatProviderAllowed(m, "grok") {
 		text += fmt.Sprintf("Grok:\n%s: %s\n推理等级可选 low、medium、high、xhigh，默认 %s。\n\n",
 			chatai.GrokModel, strings.Join(c.Grok.Args, "、"), c.Grok.ReasoningEffort)
 	}
-	if c.Github != nil && c.Github.Enabled {
+	if c.Github != nil && c.Github.Enabled && chatProviderAllowed(m, "github") {
 		text += fmt.Sprintf("Github:\nChatGPT 4o: %s\nChatGPT o1-preview: %s\nChatGPT o3-mini: %s\nLlama-3.1-405B: %s\nPhi-4: %s\nDeepSeek-R1: %s\n",
 			c.Github.ArgsMap["4o"], c.Github.ArgsMap["o1p"], c.Github.ArgsMap["o3m"], c.Github.ArgsMap["llama"],
 			c.Github.ArgsMap["phi4"], c.Github.ArgsMap["r1"])

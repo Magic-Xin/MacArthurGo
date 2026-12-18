@@ -37,7 +37,12 @@ func (c *ChatAI) chatRoute(command string) (provider, model string) {
 	return "", ""
 }
 
-func chatAccessAllowed(message *bot.Message) bool {
+func (c *ChatAI) chatAccessAllowed(message *bot.Message) bool {
+	provider, _ := c.chatRoute(message.Command)
+	return chatProviderAllowed(message, provider)
+}
+
+func chatProviderAllowed(message *bot.Message, provider string) bool {
 	group := message.Scene == "group"
 	if message.UserID <= 0 || (group && message.GroupID <= 0) || (!group && message.Scene != "friend") {
 		return false
@@ -46,8 +51,22 @@ func chatAccessAllowed(message *bot.Message) bool {
 	cfg.Mutex.RLock()
 	defer cfg.Mutex.RUnlock()
 	chat := &cfg.Plugins.ChatAI
-	return message.UserID == cfg.Admin || slices.Contains(chat.UserWhitelist, message.UserID) ||
-		(group && slices.Contains(chat.GroupWhitelist, message.GroupID))
+	if message.UserID == cfg.Admin || slices.Contains(chat.UserWhitelist, message.UserID) {
+		return true
+	}
+	if !group {
+		return false
+	}
+	if enabled, ok := chat.GroupProviders[message.GroupID][provider]; ok {
+		return enabled
+	}
+	return slices.Contains(chat.GroupWhitelist, message.GroupID)
+}
+
+const chatAccessUsage = "群聊开关：/chatai <gemini|grok|chatgpt|qwen|github> on|off\n全部开关：/chatai on|off\n个人白名单：/chatai add|del <QQ号或群内@用户>"
+
+var chatProviderNames = map[string]string{
+	"gemini": "Gemini", "grok": "Grok", "chatgpt": "ChatGPT", "qwen": "Qwen", "github": "GitHub",
 }
 
 func manageChatAccess(message *bot.Message, send bot.Session) {
@@ -60,25 +79,41 @@ func manageChatAccess(message *bot.Message, send bot.Session) {
 		send.Reply(message, bot.Text(text))
 	}
 	args := chatAccessArgs(message.Args, group)
-	if len(args) == 1 && (args[0] == "on" || args[0] == "off") {
-		if !group || message.GroupID <= 0 {
+	if len(args) == 1 || len(args) == 2 {
+		action := args[len(args)-1]
+		if action == "on" || action == "off" {
+			if !group || message.GroupID <= 0 {
+				return
+			}
+			enabled := action == "on"
+			name := "ChatAI"
+			var err error
+			if len(args) == 1 {
+				err = cfg.SetChatAIWhitelist(true, message.GroupID, enabled)
+			} else {
+				provider := strings.ToLower(args[0])
+				name = chatProviderNames[provider]
+				if name == "" {
+					reply(chatAccessUsage)
+					return
+				}
+				err = cfg.SetChatAIGroupProvider(message.GroupID, provider, enabled)
+			}
+			if err != nil {
+				log.Printf("Save ChatAI group settings: %v", err)
+				reply("保存 ChatAI 群聊设置失败")
+				return
+			}
+			if enabled {
+				reply("已在本群开启 " + name)
+			} else {
+				reply("已在本群关闭 " + name)
+			}
 			return
 		}
-		enabled := args[0] == "on"
-		if err := cfg.SetChatAIWhitelist(true, message.GroupID, enabled); err != nil {
-			log.Printf("Save ChatAI group whitelist: %v", err)
-			reply("保存 ChatAI 白名单失败")
-			return
-		}
-		if enabled {
-			reply("已在本群开启 ChatAI")
-		} else {
-			reply("已在本群关闭 ChatAI")
-		}
-		return
 	}
 	if len(args) != 2 || (args[0] != "add" && args[0] != "del") {
-		reply("用法：/chatai on|off（群聊）或 /chatai add|del <QQ号或群内@用户>")
+		reply(chatAccessUsage)
 		return
 	}
 	target, err := strconv.ParseInt(args[1], 10, 64)

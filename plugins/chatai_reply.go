@@ -21,7 +21,7 @@ func (c *ChatAI) beginChatReply(origin *bot.Message, send bot.Session) bool {
 			continue
 		}
 		source, err := send.Lookup(origin, part.Seq)
-		if !chatAccessAllowed(origin) {
+		if !c.chatAccessAllowed(origin) {
 			return true
 		}
 		if err != nil || source.Seq != part.Seq || source.Scene != origin.Scene || source.GroupID != origin.GroupID {
@@ -39,7 +39,7 @@ func (c *ChatAI) beginChatReply(origin *bot.Message, send bot.Session) bool {
 			return true
 		}
 		quote, err := c.restoreConversation(origin, part.Seq, send)
-		if !chatAccessAllowed(origin) || send.Ctx.Err() != nil {
+		if !c.chatAccessAllowed(origin) || send.Ctx.Err() != nil {
 			return true
 		}
 		if errors.Is(err, errChatImageUnavailable) {

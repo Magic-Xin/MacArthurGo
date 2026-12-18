@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -151,10 +152,11 @@ type Configuration struct {
 			DataDir string `json:"dataDir"`
 		} `json:"groupSummary"`
 		ChatAI struct {
-			HistoryHours   int     `json:"historyHours"`
-			Enable         bool    `json:"enable"`
-			GroupWhitelist []int64 `json:"groupWhitelist"`
-			UserWhitelist  []int64 `json:"userWhitelist"`
+			HistoryHours   int                       `json:"historyHours"`
+			Enable         bool                      `json:"enable"`
+			GroupWhitelist []int64                   `json:"groupWhitelist"`
+			GroupProviders map[int64]map[string]bool `json:"groupProviders,omitempty"`
+			UserWhitelist  []int64                   `json:"userWhitelist"`
 			ChatGPT        struct {
 				Enable bool     `json:"enable"`
 				Args   []string `json:"args"`
@@ -354,11 +356,63 @@ func (c *Configuration) UpdateConfig() error {
 func (c *Configuration) SetChatAIWhitelist(group bool, id int64, enabled bool) error {
 	c.Mutex.Lock()
 	defer c.Mutex.Unlock()
-	list := &c.Plugins.ChatAI.UserWhitelist
-	if group {
-		list = &c.Plugins.ChatAI.GroupWhitelist
+	chat := &c.Plugins.ChatAI
+	if !group {
+		return c.setMembershipLocked(&chat.UserWhitelist, id, enabled)
 	}
-	return c.setMembershipLocked(list, id, enabled)
+	// A group-wide command resets individual exceptions, even when the
+	// default membership already matches the requested state.
+	previous, ok := chat.GroupProviders[id]
+	if !ok {
+		return c.setMembershipLocked(&chat.GroupWhitelist, id, enabled)
+	}
+	delete(chat.GroupProviders, id)
+	var err error
+	if slices.Contains(chat.GroupWhitelist, id) == enabled {
+		err = c.writeConfigLocked()
+	} else {
+		err = c.setMembershipLocked(&chat.GroupWhitelist, id, enabled)
+	}
+	if err != nil {
+		chat.GroupProviders[id] = previous
+	}
+	return err
+}
+
+// SetChatAIGroupProvider stores only exceptions to the group-wide default.
+func (c *Configuration) SetChatAIGroupProvider(id int64, provider string, enabled bool) error {
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	chat := &c.Plugins.ChatAI
+	previous := chat.GroupProviders
+	group := maps.Clone(previous[id])
+	defaultOn := slices.Contains(chat.GroupWhitelist, id)
+	current, ok := group[provider]
+	if (ok && current == enabled) || (!ok && defaultOn == enabled) {
+		return nil
+	}
+	if defaultOn == enabled {
+		delete(group, provider)
+	} else {
+		if group == nil {
+			group = make(map[string]bool)
+		}
+		group[provider] = enabled
+	}
+	chat.GroupProviders = maps.Clone(previous)
+	if len(group) == 0 {
+		delete(chat.GroupProviders, id)
+	} else {
+		if chat.GroupProviders == nil {
+			chat.GroupProviders = make(map[int64]map[string]bool)
+		}
+		chat.GroupProviders[id] = group
+	}
+	if err := c.writeConfigLocked(); err != nil {
+		chat.GroupProviders = previous
+		return err
+	}
+	return nil
 }
 
 func (c *Configuration) SetBanned(id int64, enabled bool) error {

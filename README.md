@@ -83,6 +83,14 @@ go run ./test/runner -race -count=1
 - Daily waifu
 - JM comic downloader
 
+### ChatAI group access
+
+The configured bot administrator can use `/chatai <provider> on|off` in a group. Supported names are `gemini`, `grok`, `chatgpt`, `qwen` and `github`. A provider switch applies to all its commands, including custom aliases. For example, `/chatai gemini on` grants access to Gemini in that group and `/chatai grok off` removes group access to Grok.
+
+Group membership in `plugins.chatAI.groupWhitelist` supplies the default. Per-group exceptions are saved under `plugins.chatAI.groupProviders`, keyed by group ID. Use `/chatai on` or `/chatai off` to reset that group's exceptions and enable or disable all providers together. A globally disabled provider stays unavailable.
+
+The administrator and users granted access with `/chatai add` keep their individual access across groups and in private chats. Use `/chatai del` to remove an individual grant. Only the administrator can change these settings. `/aihelp` and `/ai帮助` show the providers available to the caller.
+
 ### Gemini
 
 - `/gp question` uses `gemini-4-neon`; `/gf question` uses `gemini-4-hydrogen`.

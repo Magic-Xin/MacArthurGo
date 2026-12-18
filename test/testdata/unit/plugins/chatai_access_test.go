@@ -96,12 +96,135 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 	}
 }
 
+func TestChatAIGroupProviderSwitches(t *testing.T) {
+	cfg := useChatTestConfig(t)
+	chat := &cfg.Plugins.ChatAI
+	chat.GroupWhitelist = []int64{100, 101}
+	chat.UserWhitelist = []int64{333}
+	chat.Gemini.Enable = true
+	chat.Gemini.ArgsMap = map[string]string{"flash": "/custom", "pro": "/gp", "image": "/gi"}
+	chat.Grok.Enable = true
+	chat.Grok.Args = []string{"/gr"}
+	chat.Grok.APIKey = "test"
+	chat.ChatGPT.Enable = true
+	chat.ChatGPT.Args = []string{"/c"}
+	chat.QWen.Enable = true
+	chat.QWen.Args = []string{"/q"}
+	chat.Github.Enable = true
+	chat.Github.ArgsMap = map[string]string{"4o": "/4o"}
+	registered, err := newChatAIPlugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := registered.Handler.(*ChatAI)
+	api := &chatAPI{}
+	message := func(user, group int64, text string) *bot.Message {
+		m := &bot.Message{Scene: bot.Group, GroupID: group, UserID: user, Seq: 55, Segments: []bot.Segment{bot.Text(text)}}
+		if group == 0 {
+			m.Scene = bot.Friend
+		}
+		m.Parse()
+		return m
+	}
+	set := func(group int64, cmd string) {
+		t.Helper()
+		before := len(api.sent)
+		c.ReceiveMessage(message(cfg.Admin, group, "/chatai "+cmd), api.session(t))
+		if len(api.sent) != before+1 || api.last(t)[0].Seq != 55 || !strings.Contains(api.last(t)[1].Text, "本群") {
+			t.Fatalf("failed %s: %v", cmd, api.sent)
+		}
+	}
+	check := func(user, group int64, cmd string, want bool) {
+		t.Helper()
+		if got := c.chatAccessAllowed(message(user, group, cmd)); got != want {
+			t.Errorf("user %d group %d %s access %v, want %v", user, group, cmd, got, want)
+		}
+	}
+	c.ReceiveMessage(message(333, 100, "/chatai grok off"), api.session(t))
+	c.ReceiveMessage(message(cfg.Admin, 0, "/chatai gemini on"), api.session(t))
+	if len(api.sent) != 0 {
+		t.Fatal("unauthorized group change")
+	}
+	c.ReceiveMessage(message(cfg.Admin, 100, "/chatai unknown off"), api.session(t))
+	if !strings.Contains(api.last(t)[1].Text, "gemini") || len(chat.GroupProviders) != 0 {
+		t.Fatal("unknown provider should show usage only")
+	}
+
+	set(100, "grok off")
+	check(200, 100, "/gr", false)
+	check(200, 101, "/gr", true)
+	check(200, 100, "/custom", true)
+	check(cfg.Admin, 100, "/gr", true)
+	check(333, 100, "/gr", true)
+	check(333, 0, "/gr", true)
+	check(200, 0, "/gr", false)
+	set(102, "Gemini on")
+	for _, cmd := range []string{"/custom", "/gp", "/gi"} {
+		check(200, 102, cmd, true)
+	}
+	check(200, 102, "/gr", false)
+	check(200, 103, "/custom", false)
+	if err := base.LoadConfig(cfg.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	check(200, 100, "/gr", false)
+	check(200, 102, "/gp", true)
+	for _, cmd := range []string{"/aihelp", "/ai帮助"} {
+		c.ReceiveMessage(message(210, 102, cmd), api.session(t))
+		text := api.last(t)[0].Text
+		if !strings.Contains(text, "/custom") || strings.Contains(text, "/gr") || strings.Contains(text, "ChatGPT") {
+			t.Fatal(text)
+		}
+		c.limits = chatRateLimits{}
+	}
+	// A denied request cannot start a quote lookup or consume the user's RPM.
+	before := len(api.sent)
+	for _, cmd := range []string{"/gr", "/custom"} {
+		m := message(200, 102, cmd+" question")
+		m.Segments = append([]bot.Segment{bot.Reply(42)}, m.Segments...)
+		m.Parse()
+		c.ReceiveMessage(m, api.session(t))
+	}
+	if len(api.refs) != 1 || len(api.sent) != before+1 || !strings.Contains(api.last(t)[1].Text, "引用消息") {
+		t.Fatalf("unexpected lookups or replies: %v %v", api.refs, api.sent)
+	}
+	for provider, cmd := range map[string]string{"chatgpt": "/c", "qwen": "/q", "github": "/4o", "grok": "/gr"} {
+		check(200, 102, cmd, false)
+		set(102, provider+" on")
+		check(200, 102, cmd, true)
+		set(102, provider+" off")
+		check(200, 102, cmd, false)
+		check(200, 102, "/custom", true)
+	}
+	set(102, "off")
+	set(100, "on")
+	check(200, 102, "/custom", false)
+	check(200, 100, "/gr", true)
+	set(100, "gemini off")
+	set(100, "off")
+	if err := base.LoadConfig(cfg.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	check(200, 100, "/gr", false)
+	check(200, 101, "/gr", true)
+	if len(base.Config.Plugins.ChatAI.GroupProviders) != 0 {
+		t.Fatal("group override survived reset")
+	}
+}
+
 func TestChatAIWhitelistWriteFailureKeepsPriorAccess(t *testing.T) {
 	cfg := useChatTestConfig(t)
 	cfg.ConfigPath = filepath.Join(cfg.ConfigPath, "missing-parent", "config.json")
 	cfg.Plugins.ChatAI.GroupWhitelist = []int64{100, 101}
+	cfg.Plugins.ChatAI.GroupProviders = map[int64]map[string]bool{100: {"grok": false}}
+	if err := cfg.SetChatAIGroupProvider(100, "gemini", false); err == nil {
+		t.Fatal("expected save error")
+	}
 	if err := cfg.SetChatAIWhitelist(true, 100, false); err == nil {
 		t.Fatal("expected a configuration write failure")
+	}
+	if group := cfg.Plugins.ChatAI.GroupProviders[100]; len(group) != 1 || group["grok"] || !chatProviderAllowed(chatTestOrigin(), "gemini") || chatProviderAllowed(chatTestOrigin(), "grok") {
+		t.Fatal("failed save changed provider overrides")
 	}
 	if !slices.Equal(cfg.Plugins.ChatAI.GroupWhitelist, []int64{100, 101}) {
 		t.Fatalf("failed save changed group access: %v", cfg.Plugins.ChatAI.GroupWhitelist)
