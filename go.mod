@@ -17,7 +17,7 @@ require (
 	github.com/wcharczuk/go-chart/v2 v2.1.2
 	github.com/yanyiwu/gojieba v1.4.7
 	golang.org/x/image v0.49.0
-	google.golang.org/genai v1.83.0
+	google.golang.org/genai v1.85.0
 )
 
 require (
@@ -39,7 +39,7 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
 	github.com/hhrutter/tiff v1.0.8 // indirect
 	github.com/mattn/go-runewidth v0.0.33 // indirect
-	github.com/ncruces/go-sqlite3-wasm/v6 v6.8.35500 // indirect
+	github.com/ncruces/go-sqlite3-wasm/v6 v6.9.35500 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/xdg-go/stringprep v1.0.5 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
