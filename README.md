@@ -123,6 +123,8 @@ Enable ChatAI and add the following object under `plugins.chatAI.grok`. Supply a
 
 The bot uses `grok-4.7-latest` through the [Grok Responses API](https://docs.grok.com/developers/model-capabilities/text/reasoning). `/gr question` uses the configured default. Add `low`, `medium`, `high` or `xhigh` as a separate word to override it for a single turn, for example `/gr xhigh question`. ChatAI access lists, rate limits, quoted images and merged-forward history apply. The bot sends `store: false` and uses its local conversation history.
 
+Grok can choose [Web Search](https://docs.grok.com/developers/tools/web-search), [X Search](https://docs.grok.com/developers/tools/x-search), [Code Execution](https://docs.grok.com/developers/tools/code-execution) and [Image Generation](https://docs.grok.com/developers/tools/image-generation) as needed. These tools run on Grok's servers and may incur [additional charges](https://docs.grok.com/developers/pricing). Generated images are sent as chat images and excluded from local history.
+
 ### CloudflareBypassForScraping
 
 Run [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping) alongside MacArthurGo:

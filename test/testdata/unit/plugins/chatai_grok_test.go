@@ -58,12 +58,21 @@ func TestGrokCommands(t *testing.T) {
 					Reasoning struct{ Effort string }
 					Input     []chatai.TextMessage
 					Store     *bool
+					Tools     []struct{ Type string }
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					t.Fatal(err)
 				}
 				if req.Model != "grok-4.7-latest" || req.Reasoning.Effort != tc.effort || len(req.Input) != 1 || req.Input[0].Role != "user" || req.Input[0].Content != tc.prompt || req.Store == nil || *req.Store {
 					t.Fatalf("payload = %+v", req)
+				}
+				var got []string
+				for _, tool := range req.Tools {
+					got = append(got, tool.Type)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, []string{"code_interpreter", "image_generation", "web_search", "x_search"}) {
+					t.Fatalf("unexpected Grok tools: %v", got)
 				}
 				return grokTestResponse(200, grokAnswer), nil
 			})
@@ -79,8 +88,54 @@ func TestGrokCommands(t *testing.T) {
 	}
 }
 
+const grokTestPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6l0AAAAASUVORK5CYII="
+
+func TestGrokToolResults(t *testing.T) {
+	const image = `{"type":"image_generation_call","status":"completed","result":"` + grokTestPNG + `"}`
+	const tools = `{"type":"web_search_call","status":"completed"},
+		{"type":"x_search_call","status":"completed"},
+		{"type":"code_interpreter_call","status":"completed","result":{"text":"private"}}`
+	const answer = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"result"}]}`
+	t.Run("image only in private chat", func(t *testing.T) {
+		plugin := grokTestPlugin(t, func(r *http.Request) (*http.Response, error) {
+			return grokTestResponse(200, `{"status":"completed","output":[`+image+`]}`), nil
+		})
+		api := &chatAPI{}
+		m := &bot.Message{Scene: bot.Friend, UserID: 200, Segments: []bot.Segment{bot.Text("/gr draw")}}
+		m.Parse()
+		plugin.ReceiveMessage(m, api.session(t))
+		parts := api.last(t)
+		if len(parts) != 1 || parts[0].Type != bot.ImageKind || parts[0].URI != "base64://"+grokTestPNG {
+			t.Fatalf("unexpected image response: %+v", parts)
+		}
+	})
+	t.Run("text and images in group forward", func(t *testing.T) {
+		plugin := grokTestPlugin(t, func(r *http.Request) (*http.Response, error) {
+			return grokTestResponse(200, `{"status":"completed","output":[`+strings.Join([]string{tools, image, answer, image}, ",")+`]}`), nil
+		})
+		plugin.groupForward = true
+		api := &chatAPI{}
+		m := chatTestOrigin()
+		m.Segments = []bot.Segment{bot.Text("/gr search, calculate and draw")}
+		m.Parse()
+		plugin.ReceiveMessage(m, api.session(t))
+		nodes := api.last(t)[0].Nodes
+		if len(nodes) != 4 || nodes[1].Segments[0].Text != "[grok-4.7-latest] [high] answer:\nresult" {
+			t.Fatalf("unexpected forward: %+v", nodes)
+		}
+		for _, node := range nodes[2:] {
+			if part := node.Segments[0]; part.Type != bot.ImageKind || part.URI != "base64://"+grokTestPNG {
+				t.Fatalf("unexpected generated image: %+v", part)
+			}
+		}
+		if saved := string(historySnapshot(nodes)); !strings.Contains(saved, "result") || strings.Contains(saved, grokTestPNG) {
+			t.Fatalf("unexpected history: %s", saved)
+		}
+	})
+}
+
 func TestGrokImageFollowup(t *testing.T) {
-	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6l0AAAAASUVORK5CYII="
+	const png = grokTestPNG
 	image, err := base64.StdEncoding.DecodeString(png)
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +222,8 @@ func TestGrokFailureAndEmptyPrompt(t *testing.T) {
 		{"/gr xhigh", 0, "", 0},
 		{"/gr question", 401, "private API failure", 1},
 		{"/gr question", 200, `{"output":[{"type":"reasoning","text":"private"}]}`, 1},
+		{"/gr draw", 200, `{"output":[{"type":"image_generation_call","status":"failed","result":"YWJj"}]}`, 1},
+		{"/gr draw", 200, `{"output":[{"type":"image_generation_call","status":"completed","result":"invalid!"}]}`, 1},
 	} {
 		calls := 0
 		plugin := grokTestPlugin(t, func(r *http.Request) (*http.Response, error) {

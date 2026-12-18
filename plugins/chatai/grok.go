@@ -89,6 +89,12 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 		"input":     input,
 		"reasoning": map[string]string{"effort": effort},
 		"store":     false,
+		"tools": []map[string]string{
+			{"type": "web_search"},
+			{"type": "x_search"},
+			{"type": "code_interpreter"},
+			{"type": "image_generation"},
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -116,8 +122,9 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 	var result struct {
 		Status string
 		Output []struct {
-			Type, Role string
-			Content    []struct{ Type, Text string }
+			Type, Role, Status string
+			Content            []struct{ Type, Text string }
+			Result             json.RawMessage
 		}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
@@ -127,7 +134,17 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 		return nil, errors.New("incomplete Grok response")
 	}
 	var answer strings.Builder
+	var images []string
 	for _, item := range result.Output {
+		if item.Type == "image_generation_call" && item.Status == "completed" {
+			// Only image results contain base64 data. Other tools can return
+			// structured results that are internal to Grok.
+			var image []byte
+			if err := json.Unmarshal(item.Result, &image); err == nil && len(image) > 0 {
+				images = append(images, "base64://"+base64.StdEncoding.EncodeToString(image))
+			}
+			continue
+		}
 		if item.Type != "message" || item.Role != "assistant" {
 			continue
 		}
@@ -138,8 +155,11 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 		}
 	}
 	text := strings.TrimSpace(essentials.RemoveMarkdown(answer.String()))
-	if text == "" {
+	if text == "" && len(images) == 0 {
 		return nil, errors.New("missing Grok answer")
 	}
-	return []string{fmt.Sprintf("[%s] [%s] answer:\n%s", GrokModel, effort, text)}, nil
+	if text == "" {
+		return images, nil
+	}
+	return append([]string{fmt.Sprintf("[%s] [%s] answer:\n%s", GrokModel, effort, text)}, images...), nil
 }
