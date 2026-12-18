@@ -158,6 +158,11 @@ func chatAccessArgs(message []bot.Segment, group bool) []string {
 	return args
 }
 
+const (
+	chatUserRPM  = 3
+	chatGroupRPM = 10
+)
+
 type chatRateKey struct {
 	id    int64
 	group bool
@@ -187,18 +192,22 @@ func (limits *chatRateLimits) take(message *bot.Message, now time.Time) (userWai
 	}
 
 	// refillAt is when a bucket would be full again with no more requests.
+	nextRefill := func(key chatRateKey, interval time.Duration) time.Time {
+		refillAt := limits.refillAt[key]
+		if refillAt.Before(now) {
+			refillAt = now
+		}
+		return refillAt.Add(interval)
+	}
 	deadline := now.Add(time.Minute)
 	user := chatRateKey{id: message.UserID}
-	userWait = max(0, limits.refillAt[user].Sub(now))
+	userRefill := nextRefill(user, time.Minute/chatUserRPM)
+	userWait = max(0, userRefill.Sub(deadline))
 	group := chatRateKey{id: message.GroupID, group: true}
 	isGroup := message.Scene == "group"
 	var groupRefill time.Time
 	if isGroup {
-		refillAt := limits.refillAt[group]
-		if refillAt.Before(now) {
-			refillAt = now
-		}
-		groupRefill = refillAt.Add(time.Minute / 3)
+		groupRefill = nextRefill(group, time.Minute/chatGroupRPM)
 		groupWait = max(0, groupRefill.Sub(deadline))
 	}
 	if userWait > 0 || groupWait > 0 {
@@ -207,6 +216,6 @@ func (limits *chatRateLimits) take(message *bot.Message, now time.Time) (userWai
 	if isGroup {
 		limits.refillAt[group] = groupRefill
 	}
-	limits.refillAt[user] = deadline
+	limits.refillAt[user] = userRefill
 	return 0, 0
 }

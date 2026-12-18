@@ -70,6 +70,11 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 		t.Fatal("whitelisted user denied")
 	}
 	request(201, 0, question...)
+	request(201, 100, question...)
+	if len(api.refs) != 5 {
+		t.Fatal("whitelisted user limited before the third request")
+	}
+	request(201, 0, question...)
 	limited := api.last(t)
 	if len(limited) != 2 || limited[0].Seq != 1 || !strings.HasPrefix(limited[1].Text, "已超出个人 RPM") {
 		t.Fatal(limited)
@@ -91,7 +96,7 @@ func TestChatAIWhitelistAndAdminCommands(t *testing.T) {
 		t.Fatalf("reloaded group and user whitelists = %v and %v", chat.GroupWhitelist, chat.UserWhitelist)
 	}
 	request(1234567890, 0, question...)
-	if len(api.refs) != 4 || api.refs[3].Scene != bot.Friend {
+	if len(api.refs) != 6 || api.refs[5].Scene != bot.Friend {
 		t.Fatal("private access lost")
 	}
 }
@@ -179,13 +184,13 @@ func TestChatAIGroupProviderSwitches(t *testing.T) {
 	}
 	// A denied request cannot start a quote lookup or consume the user's RPM.
 	before := len(api.sent)
-	for _, cmd := range []string{"/gr", "/custom"} {
+	for _, cmd := range []string{"/gr", "/custom", "/custom", "/custom"} {
 		m := message(200, 102, cmd+" question")
 		m.Segments = append([]bot.Segment{bot.Reply(42)}, m.Segments...)
 		m.Parse()
 		c.ReceiveMessage(m, api.session(t))
 	}
-	if len(api.refs) != 1 || len(api.sent) != before+1 || !strings.Contains(api.last(t)[1].Text, "引用消息") {
+	if len(api.refs) != 3 || len(api.sent) != before+3 || !strings.Contains(api.last(t)[1].Text, "引用消息") {
 		t.Fatalf("unexpected lookups or replies: %v %v", api.refs, api.sent)
 	}
 	for provider, cmd := range map[string]string{"chatgpt": "/c", "qwen": "/q", "github": "/4o", "grok": "/gr"} {
@@ -234,36 +239,42 @@ func TestChatAIWhitelistWriteFailureKeepsPriorAccess(t *testing.T) {
 func TestChatAIRateLimitsChargeBothBucketsOnlyOnAcceptance(t *testing.T) {
 	var limits chatRateLimits
 	start := time.Unix(1000, 0)
-	for _, step := range []struct {
-		seconds     int
-		user, group int64
-		userWait    int
-		groupWait   int
-	}{
-		{0, 10, 10, 0, 0},
-		{0, 10, 20, 60, 0}, // The user bucket spans groups.
-		{0, 11, 10, 0, 0},
-		{0, 12, 10, 0, 0},
-		{0, 10, 10, 60, 20}, // Both buckets are depleted.
-		{0, 13, 10, 0, 20},
-		{0, 13, 20, 0, 0}, // The denied group did not charge this user.
-		{0, 14, 20, 0, 0},
-		{0, 15, 20, 0, 0}, // The denied user did not charge this group.
-		{19, 16, 10, 0, 1},
-		{20, 16, 10, 0, 0},
-		{59, 10, 0, 1, 0},
-		{60, 10, 0, 0, 0},
-	} {
+	check := func(seconds int, user, group int64, wantUser, wantGroup int) {
+		t.Helper()
 		kind := bot.Group
-		if step.group == 0 {
-			kind = "friend"
+		if group == 0 {
+			kind = bot.Friend
 		}
-		message := &bot.Message{Scene: kind, UserID: step.user, GroupID: step.group}
-		userWait, groupWait := limits.take(message, start.Add(time.Duration(step.seconds)*time.Second))
-		if userWait != time.Duration(step.userWait)*time.Second || groupWait != time.Duration(step.groupWait)*time.Second {
-			t.Fatalf("at %ds, user %d, group %d: waits %s and %s, want %ds and %ds", step.seconds, step.user, step.group, userWait, groupWait, step.userWait, step.groupWait)
+		message := &bot.Message{Scene: kind, UserID: user, GroupID: group}
+		userWait, groupWait := limits.take(message, start.Add(time.Duration(seconds)*time.Second))
+		if userWait != time.Duration(wantUser)*time.Second || groupWait != time.Duration(wantGroup)*time.Second {
+			t.Fatalf("at %ds, user %d, group %d: waits %s and %s, want %ds and %ds", seconds, user, group, userWait, groupWait, wantUser, wantGroup)
 		}
 	}
+
+	check(0, 10, 10, 0, 0)
+	check(0, 10, 20, 0, 0)
+	check(0, 10, 0, 0, 0)
+	check(0, 10, 10, 20, 0) // Personal quota spans groups and private chats.
+
+	// The denied request left nine slots in group 10.
+	for user := int64(11); user <= 13; user++ {
+		for range 3 {
+			check(0, user, 10, 0, 0)
+		}
+	}
+	check(0, 10, 10, 20, 6)
+	check(0, 14, 10, 0, 6)
+	for range 3 {
+		check(0, 14, 20, 0, 0) // The denied group did not charge this user.
+	}
+
+	check(5, 15, 10, 0, 1)
+	check(6, 15, 10, 0, 0)
+	check(6, 15, 10, 0, 6)
+	check(19, 10, 0, 1, 0)
+	check(20, 10, 0, 0, 0)
+	check(20, 10, 0, 20, 0)
 }
 
 func TestChatAIGroupRateLimitRepliesToCommand(t *testing.T) {
@@ -274,17 +285,19 @@ func TestChatAIGroupRateLimitRepliesToCommand(t *testing.T) {
 		userWait time.Duration
 	}{
 		{"群聊", 0},
-		{"个人和群聊", 40 * time.Second},
+		{"个人和群聊", 20 * time.Second},
 	} {
 		t.Run(test.scope, func(t *testing.T) {
 			start := time.Now()
-			groupWait := 15 * time.Second
-			plugin := &ChatAI{FullArgs: []string{"/q"}, limits: chatRateLimits{
-				refillAt: map[chatRateKey]time.Time{
-					{id: 200}:              start.Add(test.userWait),
-					{id: 100, group: true}: start.Add(40*time.Second + groupWait),
-				},
-			}}
+			groupWait := 6 * time.Second
+			plugin := &ChatAI{FullArgs: []string{"/q"}}
+			for i := range 10 {
+				user := int64(300 + i)
+				if test.userWait > 0 && i < 3 {
+					user = 200
+				}
+				plugin.limits.take(&bot.Message{Scene: bot.Group, GroupID: 100, UserID: user}, start)
+			}
 			api := &chatAPI{}
 			plugin.ReceiveMessage(chatTestOrigin(), api.session(t))
 			elapsed := time.Since(start)
