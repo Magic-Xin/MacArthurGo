@@ -36,7 +36,7 @@ Both commands display each signing time in ns, µs, ms or s according to its mag
 - V2 handles group and friend messages. Temporary chats and self messages are ignored. Music has been removed.
 - Corpus rules keep `reply` as literal text. Convert embedded CQ codes to the new `segments` array. For example, a rule can use `"segments": [{"type":"text","text":"Hello"},{"type":"image","uri":"https://example.org/hello.png"}]`. Both `friend` and the old `private` scene name select friend messages.
 - Use `/bili_login` from the administrator's private chat. Login QR links are never posted to a group.
-- AI follow-ups to merged forwards use local SQLite records in `cache.db`. A confirmed send stores text, names, sender IDs and the source message sequence and positions of incoming images. The bot fetches those images again from the same chat for the next forward and for Gemini. If an image cannot be recovered, the bot asks for it again. Image bytes, temporary URLs and generated images are excluded from the record. Older text-only records cannot recover images. Lookups require the same bot, chat type, peer and message sequence, plus a bot-authored forward. Pre-migration forwards have no local history. The default `plugins.chatAI.historyHours` is 24. Set it to 0 to disable recording and lookup. Expired entries are excluded immediately and cleaned periodically while history is enabled.
+- AI follow-ups to merged forwards use local SQLite records in `cache.db`. A confirmed send stores text, names, sender IDs and the source message sequence and positions of incoming images. The bot fetches those images again from the same chat for the next forward and for Gemini or Grok. If an image cannot be recovered, the bot asks for it again. Image bytes, temporary URLs and generated images are excluded from the record. Older text-only records cannot recover images. Lookups require the same bot, chat type, peer and message sequence, plus a bot-authored forward. Pre-migration forwards have no local history. The default `plugins.chatAI.historyHours` is 24. Set it to 0 to disable recording and lookup. Expired entries are excluded immediately and cleaned periodically while history is enabled.
 - Group summaries page through Milky history on demand using `next_message_seq`, up to 30 messages per request. Available history depends on the server.
 - JM uploads use `file://`. Both processes must be able to read the same files. Set `plugins.jm.dataDir` to the bot's directory and `plugins.jm.serverDataDir` to the absolute path of that directory as seen by Yogurt. Leave the latter empty when both paths are identical. Use a dedicated shared directory.
 
@@ -65,6 +65,7 @@ go run ./test/runner -race -count=1
   - ChatGPT
   - Alibaba QianWen
   - Google Gemini
+  - Grok
   - Github Models
 - BiliBili
   - Url parser (video, live)
@@ -99,6 +100,21 @@ go run ./test/runner -race -count=1
   for both models. `mid` is displayed as `medium`.
   Thinking remains enabled; thought summaries are not requested or included in replies.
   See [Google's thinking documentation](https://ai.google.dev/gemini-api/docs/generate-content/thinking).
+
+### Grok
+
+Enable ChatAI and add the following object under `plugins.chatAI.grok`. Supply a Grok API key and restart the bot. The command is registered only when enabled with a nonempty key.
+
+```json
+{
+  "enable": true,
+  "args": ["/gr"],
+  "apiKey": "",
+  "reasoningEffort": "high"
+}
+```
+
+The bot uses `grok-4.7-latest` through the [Grok Responses API](https://docs.grok.com/developers/model-capabilities/text/reasoning). `/gr question` uses the configured default. Add `low`, `medium`, `high` or `xhigh` as a separate word to override it for a single turn, for example `/gr xhigh question`. ChatAI access lists, rate limits, quoted images and merged-forward history apply. The bot sends `store: false` and uses its local conversation history.
 
 ### CloudflareBypassForScraping
 

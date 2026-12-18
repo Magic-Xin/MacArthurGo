@@ -3,6 +3,7 @@ package plugins
 import (
 	"MacArthurGo/base"
 	"MacArthurGo/internal/bot"
+	"MacArthurGo/plugins/essentials"
 	"fmt"
 	"log"
 	"slices"
@@ -11,6 +12,30 @@ import (
 	"sync"
 	"time"
 )
+
+// Access checks and model dispatch must agree even with customized commands.
+func (c *ChatAI) chatRoute(command string) (provider, model string) {
+	if c.ChatGPT != nil && c.ChatGPT.Enabled && essentials.CheckArgumentArray(command, c.ChatGPT.Args) {
+		return "chatgpt", ""
+	}
+	if c.QWen != nil && c.QWen.Enabled && essentials.CheckArgumentArray(command, c.QWen.Args) {
+		return "qwen", ""
+	}
+	if c.Gemini != nil && c.Gemini.Enabled {
+		if key, ok := essentials.CheckArgumentMap(command, c.Gemini.ArgsMap); ok {
+			return "gemini", key
+		}
+	}
+	if c.Grok.Enabled && essentials.CheckArgumentArray(command, c.Grok.Args) {
+		return "grok", ""
+	}
+	if c.Github != nil && c.Github.Enabled {
+		if key, ok := essentials.CheckArgumentMap(command, c.Github.ArgsMap); ok {
+			return "github", key
+		}
+	}
+	return "", ""
+}
 
 func chatAccessAllowed(message *bot.Message) bool {
 	group := message.Scene == "group"

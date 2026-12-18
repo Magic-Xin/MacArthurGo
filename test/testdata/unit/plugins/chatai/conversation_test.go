@@ -22,6 +22,7 @@ func TestConversationCleansOnlyAssistantHeadings(t *testing.T) {
 		role             Role
 	}{
 		{"assistant heading", heading + "正文", "正文", RoleAssistant},
+		{"Grok heading", "[grok-4.7-latest] [xhigh] answer:\n正文", "正文", RoleAssistant},
 		{"user literal heading", heading + "这是我的问题", heading + "这是我的问题", RoleUser},
 		{"heading in body", "这是示例：\n" + heading + "示例", "这是示例：\n" + heading + "示例", RoleAssistant},
 		{"preserve model example after heading", heading + "gpt-4o: example", "gpt-4o: example", RoleAssistant},

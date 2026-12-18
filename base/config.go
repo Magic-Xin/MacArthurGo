@@ -172,6 +172,12 @@ type Configuration struct {
 				ArgsMap map[string]string `json:"argsMap"`
 				APIKey  string            `json:"apiKey"`
 			} `json:"gemini"`
+			Grok struct {
+				Enable          bool     `json:"enable"`
+				Args            []string `json:"args"`
+				APIKey          string   `json:"apiKey"`
+				ReasoningEffort string   `json:"reasoningEffort"`
+			} `json:"grok"`
 			Github struct {
 				Enable  bool              `json:"enable"`
 				ArgsMap map[string]string `json:"argsMap"`
@@ -214,6 +220,13 @@ func LoadConfig(configPath string) error {
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
 		return fmt.Errorf("decode config %q: %w", configPath, err)
+	}
+	grok := &loaded.Plugins.ChatAI.Grok
+	if len(grok.Args) == 0 {
+		grok.Args = []string{"/gr"}
+	}
+	if grok.ReasoningEffort == "" {
+		grok.ReasoningEffort = "high"
 	}
 	if err := loaded.Validate(); err != nil {
 		return fmt.Errorf("validate config %q: %w", configPath, err)
@@ -297,6 +310,11 @@ func (c *Configuration) Validate() error {
 	}
 	if h := c.Plugins.ChatAI.HistoryHours; h < 0 || h > 8760 {
 		return errors.New("plugins.chatAI.historyHours must be between 0 and 8760")
+	}
+	switch c.Plugins.ChatAI.Grok.ReasoningEffort {
+	case "", "low", "medium", "high", "xhigh":
+	default:
+		return errors.New("plugins.chatAI.grok.reasoningEffort must be low, medium, high or xhigh")
 	}
 	if c.Plugins.JM.Enable && strings.TrimSpace(c.Plugins.JM.PDFPassword) == "" {
 		return errors.New("plugins.jm.pdfPassword is required when the plugin is enabled")

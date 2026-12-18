@@ -150,6 +150,12 @@
         },
         "apiKey": ""
       },
+      "grok": {
+        "enable": true,
+        "args": ["/gr"],
+        "apiKey": "",
+        "reasoningEffort": "high"
+      },
       "github": {
         "enable": true,
         "argsMap": {

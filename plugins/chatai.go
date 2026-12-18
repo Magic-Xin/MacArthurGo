@@ -21,6 +21,7 @@ type ChatAI struct {
 	ChatGPT      *chatai.ChatGPT
 	QWen         *chatai.QWen
 	Gemini       *chatai.Gemini
+	Grok         chatai.Grok
 	Github       *chatai.Github
 	FullArgs     []string
 	groupForward bool
@@ -29,6 +30,14 @@ type ChatAI struct {
 }
 
 func registerChatAI() error {
+	plugin, err := newChatAIPlugin()
+	if err != nil {
+		return err
+	}
+	return essentials.Register(plugin)
+}
+
+func newChatAIPlugin() (*essentials.Plugin, error) {
 	chatGPT := chatai.ChatGPT{
 		Enabled: base.Config.Plugins.ChatAI.ChatGPT.Enable,
 		Args:    base.Config.Plugins.ChatAI.ChatGPT.Args,
@@ -49,6 +58,13 @@ func registerChatAI() error {
 			"image": base.Config.Plugins.ChatAI.Gemini.ArgsMap["image"],
 		},
 		ApiKey: base.Config.Plugins.ChatAI.Gemini.APIKey,
+	}
+	grokConfig := base.Config.Plugins.ChatAI.Grok
+	grok := chatai.Grok{
+		Enabled:         grokConfig.Enable && strings.TrimSpace(grokConfig.APIKey) != "",
+		Args:            grokConfig.Args,
+		APIKey:          strings.TrimSpace(grokConfig.APIKey),
+		ReasoningEffort: grokConfig.ReasoningEffort,
 	}
 	github := chatai.Github{
 		Enabled: base.Config.Plugins.ChatAI.Github.Enable,
@@ -80,6 +96,9 @@ func registerChatAI() error {
 			}
 		}
 	}
+	if grok.Enabled {
+		fullArgs = append(fullArgs, grok.Args...)
+	}
 	if github.Enabled {
 		for _, v := range github.ArgsMap {
 			if v != "" {
@@ -91,7 +110,7 @@ func registerChatAI() error {
 	ttl := time.Duration(base.Config.Plugins.ChatAI.HistoryHours) * time.Hour
 	if base.Config.Plugins.ChatAI.Enable && ttl > 0 {
 		if err := essentials.InitConversations(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	chatAI := ChatAI{
@@ -99,6 +118,7 @@ func registerChatAI() error {
 		ChatGPT:      &chatGPT,
 		QWen:         &qWen,
 		Gemini:       &gemini,
+		Grok:         grok,
 		Github:       &github,
 		FullArgs:     fullArgs,
 		groupForward: base.Config.Plugins.ChatAI.GroupForward,
@@ -111,7 +131,7 @@ func registerChatAI() error {
 		Handler: &chatAI,
 	}
 
-	return essentials.Register(plugin)
+	return plugin, nil
 }
 
 func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
@@ -126,11 +146,15 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		return
 	}
 
-	if len(messageStruct.Args) < 1 {
+	if len(messageStruct.Args) < 1 || !chatAccessAllowed(messageStruct) {
 		return
 	}
-	if !chatAccessAllowed(messageStruct) {
-		return
+	var help string
+	if messageStruct.Command == "/aihelp" || messageStruct.Command == "/ai帮助" {
+		help = c.chatHelp(messageStruct)
+		if help == "" {
+			return
+		}
 	}
 	userWait, groupWait := c.limits.take(messageStruct, time.Now())
 	if userWait > 0 || groupWait > 0 {
@@ -148,10 +172,38 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		send.Reply(messageStruct, bot.Text(text))
 		return
 	}
-	if !essentials.CheckArgumentArray(messageStruct.Command, []string{"/aihelp", "/ai帮助"}) && c.beginChatReply(messageStruct, send) {
+	if help != "" {
+		send.Send(messageStruct, bot.Text(help))
+		return
+	}
+	if c.beginChatReply(messageStruct, send) {
 		return
 	}
 	c.answerMessage(messageStruct, nil, send)
+}
+
+func (c *ChatAI) chatHelp(m *bot.Message) string {
+	var text string
+	if c.ChatGPT != nil && c.ChatGPT.Enabled {
+		text += fmt.Sprintf("ChatGPT:\n%s: %s\n\n", c.ChatGPT.Model, c.ChatGPT.Args)
+	}
+	if c.QWen != nil && c.QWen.Enabled {
+		text += fmt.Sprintf("QWen:\n%s: %s\n\n", c.QWen.Model, c.QWen.Args)
+	}
+	if c.Gemini != nil && c.Gemini.Enabled {
+		text += fmt.Sprintf("Gemini:\n%s: %s\n%s: %s\n%s: %s\nThinking: %s %s 后可选 low、mid/medium、high，默认 medium\n\n",
+			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["flash"])
+	}
+	if c.Grok.Enabled {
+		text += fmt.Sprintf("Grok:\n%s: %s\n推理等级可选 low、medium、high、xhigh，默认 %s。\n\n",
+			chatai.GrokModel, strings.Join(c.Grok.Args, "、"), c.Grok.ReasoningEffort)
+	}
+	if c.Github != nil && c.Github.Enabled {
+		text += fmt.Sprintf("Github:\nChatGPT 4o: %s\nChatGPT o1-preview: %s\nChatGPT o3-mini: %s\nLlama-3.1-405B: %s\nPhi-4: %s\nDeepSeek-R1: %s\n",
+			c.Github.ArgsMap["4o"], c.Github.ArgsMap["o1p"], c.Github.ArgsMap["o3m"], c.Github.ArgsMap["llama"],
+			c.Github.ArgsMap["phi4"], c.Github.ArgsMap["r1"])
+	}
+	return text
 }
 
 func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, send bot.Session) {
@@ -165,12 +217,14 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 	ctx, cancel := context.WithTimeout(send.Ctx, 3*time.Minute)
 	defer cancel()
 	var res []string
-	var geminiErr error
-	if essentials.CheckArgumentArray(messageStruct.Command, c.ChatGPT.Args) && c.ChatGPT.Enabled {
+	var modelErr error
+	provider, key := c.chatRoute(messageStruct.Command)
+	switch provider {
+	case "chatgpt":
 		res = c.ChatGPT.RequireConversation(ctx, conversation)
-	} else if essentials.CheckArgumentArray(messageStruct.Command, c.QWen.Args) && c.QWen.Enabled {
+	case "qwen":
 		res = c.QWen.RequireConversation(ctx, conversation)
-	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Gemini.ArgsMap); ok && c.Gemini.Enabled {
+	case "gemini":
 		var model string
 		switch key {
 		case "flash":
@@ -182,8 +236,20 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		default:
 			return
 		}
-		res, geminiErr = c.Gemini.RequireConversation(ctx, message, history, model)
-	} else if key, ok := essentials.CheckArgumentMap(messageStruct.Command, c.Github.ArgsMap); ok && c.Github.Enabled {
+		res, modelErr = c.Gemini.RequireConversation(ctx, message, history, model)
+	case "grok":
+		prompt, effort := c.Grok.ParsePrompt(message)
+		turns := chatai.Conversation(history, prompt)
+		if len(turns) == 1 && len(turns[0].Content) == 0 {
+			send.Reply(messageStruct, bot.Text("请在指令后输入问题或附上图片。"))
+			return
+		}
+		res, modelErr = c.Grok.RequireConversation(ctx, turns, effort)
+		// Keep the effort selector out of the saved user turn on follow-ups.
+		cleaned := *messageStruct
+		cleaned.Args = prompt
+		messageStruct = &cleaned
+	case "github":
 		switch key {
 		case "4o":
 			res = c.Github.RequireConversation(ctx, conversation, "gpt-4o")
@@ -200,26 +266,7 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		default:
 			return
 		}
-	} else if essentials.CheckArgumentArray(messageStruct.Command, []string{"/aihelp", "/ai帮助"}) {
-		var text string
-		if c.ChatGPT.Enabled {
-			text += fmt.Sprintf("ChatGPT:\n%s: %s\n\n", c.ChatGPT.Model, c.ChatGPT.Args)
-		}
-		if c.QWen.Enabled {
-			text += fmt.Sprintf("QWen:\n%s: %s\n\n", c.QWen.Model, c.QWen.Args)
-		}
-		if c.Gemini.Enabled {
-			text += fmt.Sprintf("Gemini:\n%s: %s\n%s: %s\n%s: %s\nThinking: %s/%s 后可选 low、mid/medium、high，默认 medium；仅显示 answer，并标注思考等级。\n\n",
-				chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["flash"])
-		}
-		if c.Github.Enabled {
-			text += fmt.Sprintf("Github:\nChatGPT 4o: %s\nChatGPT o1-preview: %s\nChatGPT o3-mini: %s\nLlama-3.1-405B: %s\nPhi-4: %s\nDeepSeek-R1: %s\n",
-				c.Github.ArgsMap["4o"], c.Github.ArgsMap["o1p"], c.Github.ArgsMap["o3m"], c.Github.ArgsMap["llama"],
-				c.Github.ArgsMap["phi4"], c.Github.ArgsMap["r1"])
-		}
-		send.Send(messageStruct, bot.Text(text))
-		return
-	} else {
+	default:
 		return
 	}
 
@@ -230,11 +277,14 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		send.Reply(messageStruct, bot.Text("AI 请求超时，请稍后重试"))
 		return
 	}
-	if errors.Is(geminiErr, chatai.ErrGeminiImage) {
+	if errors.Is(modelErr, chatai.ErrChatImage) {
 		send.Reply(messageStruct, bot.Text("图片读取失败，请重新发送图片后再试。"))
 		return
 	}
 	if res == nil {
+		if modelErr != nil {
+			send.Reply(messageStruct, bot.Text("AI 请求失败，请稍后重试。"))
+		}
 		return
 	}
 	if quoted != nil {

@@ -25,8 +25,26 @@ type TextMessage struct {
 	Content string `json:"content"`
 }
 
-var answerHeading = regexp.MustCompile(`(?i)^\s*\[gemini-[^\]\r\n]+\]\s*\[(?:minimal|low|mid|medium|high|xhigh)\]\s*answer:\s*`)
+var answerHeading = regexp.MustCompile(`(?i)^\s*\[(?:gemini|grok)-[^\]\r\n]+\]\s*\[(?:minimal|low|mid|medium|high|xhigh)\]\s*answer:\s*`)
 var legacyAnswerHeading = regexp.MustCompile(`(?i)^\s*(?:gemini-[\w./:-]+|gpt-[\w./:-]+|chatgpt-[\w./:-]+|o[134](?:-[\w./:-]+)?|qwen[\w./:-]*|qwq[\w./:-]*|deepseek[\w./:-]*|meta-llama[\w./:-]*|phi[\w./:-]*)\s*(?:response:|:\s)\s*`)
+
+// Only a separate leading word in the current prompt selects an effort.
+// Preserve the original message shared by all plugins.
+func parseEffort(message []bot.Segment, pattern *regexp.Regexp) ([]bot.Segment, string) {
+	for i, part := range message {
+		if part.Type != bot.TextKind || strings.TrimSpace(part.Text) == "" {
+			continue
+		}
+		match := pattern.FindStringSubmatch(part.Text)
+		if match == nil {
+			break
+		}
+		cleaned := append([]bot.Segment(nil), message...)
+		cleaned[i].Text = part.Text[len(match[0]):]
+		return cleaned, strings.ToLower(match[1])
+	}
+	return message, ""
+}
 
 // PrepareTurn copies segments before removing bot-generated headings. Only a
 // leading heading in an assistant turn is removed; user text and answer bodies

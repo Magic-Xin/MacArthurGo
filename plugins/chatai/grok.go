@@ -1,0 +1,145 @@
+package chatai
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"MacArthurGo/internal/bot"
+	"MacArthurGo/plugins/essentials"
+)
+
+const GrokModel = "grok-4.7-latest"
+const grokEndpoint = "https://api.grok.com/v1/responses"
+
+var grokEffortArgument = regexp.MustCompile(`(?i)^\s*(low|medium|high|xhigh)(?:\s+|$)`)
+
+type Grok struct {
+	Enabled         bool
+	Args            []string
+	APIKey          string
+	ReasoningEffort string
+}
+
+func (g *Grok) ParsePrompt(message []bot.Segment) ([]bot.Segment, string) {
+	cleaned, level := parseEffort(message, grokEffortArgument)
+	if level == "" {
+		level = g.ReasoningEffort
+	}
+	return cleaned, level
+}
+
+type grokInput struct {
+	Role    Role `json:"role"`
+	Content any  `json:"content"` // A text string or an ordered list of multimodal parts.
+}
+
+type grokPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+}
+
+func grokInputs(ctx context.Context, turns []Turn) ([]grokInput, error) {
+	input := make([]grokInput, 0, len(turns))
+	for _, turn := range turns {
+		if len(turn.Content) == 0 {
+			continue
+		}
+		if len(turn.Content) == 1 && turn.Content[0].Type == bot.TextKind {
+			input = append(input, grokInput{turn.Role, turn.Content[0].Text})
+			continue
+		}
+		parts := make([]grokPart, 0, len(turn.Content))
+		for _, seg := range turn.Content {
+			switch seg.Type {
+			case bot.TextKind:
+				parts = append(parts, grokPart{Type: "input_text", Text: seg.Text})
+			case bot.ImageKind:
+				data, mime, err := fetchChatImage(ctx, seg.URI)
+				if err != nil {
+					return nil, err
+				}
+				parts = append(parts, grokPart{Type: "input_image", ImageURL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)})
+			}
+		}
+		input = append(input, grokInput{turn.Role, parts})
+	}
+	return input, nil
+}
+
+func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort string) ([]string, error) {
+	input, err := grokInputs(ctx, turns)
+	if err != nil {
+		return nil, err
+	}
+	if len(input) == 0 {
+		return nil, errors.New("empty Grok prompt")
+	}
+	payload, err := json.Marshal(map[string]any{
+		"model":     GrokModel,
+		"input":     input,
+		"reasoning": map[string]string{"effort": effort},
+		"store":     false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grokEndpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+g.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	// Long reasoning calls share the ChatAI deadline and the existing connection pool.
+	client := http.Client{
+		Transport:     essentials.HTTPClient.Transport,
+		Timeout:       3 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Grok HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Status string
+		Output []struct {
+			Type, Role string
+			Content    []struct{ Type, Text string }
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+		return nil, err
+	}
+	if result.Status != "" && result.Status != "completed" {
+		return nil, errors.New("incomplete Grok response")
+	}
+	var answer strings.Builder
+	for _, item := range result.Output {
+		if item.Type != "message" || item.Role != "assistant" {
+			continue
+		}
+		for _, part := range item.Content {
+			if part.Type == "output_text" {
+				answer.WriteString(part.Text)
+			}
+		}
+	}
+	text := strings.TrimSpace(essentials.RemoveMarkdown(answer.String()))
+	if text == "" {
+		return nil, errors.New("missing Grok answer")
+	}
+	return []string{fmt.Sprintf("[%s] [%s] answer:\n%s", GrokModel, effort, text)}, nil
+}

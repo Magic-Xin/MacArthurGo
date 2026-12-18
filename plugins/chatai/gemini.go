@@ -3,16 +3,10 @@ package chatai
 import (
 	"MacArthurGo/internal/bot"
 	"MacArthurGo/plugins/essentials"
-	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
-	"image/gif"
-	"image/jpeg"
-	"io"
 	"log"
-	"net/http"
 	"regexp"
 	"strings"
 
@@ -24,8 +18,6 @@ const (
 	GeminiProModel   = "gemini-4-neon"
 	GeminiImageModel = "gemini-3-pro-image-preview"
 )
-
-var ErrGeminiImage = errors.New("unable to read image for Gemini")
 
 var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(low|mid|medium|high)(?:\s+|$)`)
 
@@ -44,17 +36,11 @@ func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Se
 		for _, msg := range turn.Content {
 			switch msg.Type {
 			case bot.ImageKind:
-				image, err := essentials.FetchImageData(ctx, msg.URI)
+				data, imgType, err := fetchChatImage(ctx, msg.URI)
 				if err != nil {
-					// Download errors can contain signed URLs. Do not log them or
-					// silently send the model a partial conversation.
-					return nil, ErrGeminiImage
+					return nil, err
 				}
-				data, imgType, err := g.ImageProcessing(image)
-				if err != nil {
-					return nil, ErrGeminiImage
-				}
-				parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: "image/" + imgType}})
+				parts = append(parts, &genai.Part{InlineData: &genai.Blob{Data: data, MIMEType: imgType}})
 			case bot.TextKind:
 				if text := msg.Text; text != "" {
 					parts = append(parts, &genai.Part{Text: text})
@@ -136,24 +122,11 @@ func parseGeminiThinking(message []bot.Segment, modelName string) ([]bot.Segment
 	if !IsGeminiTextModel(modelName) {
 		return message, ""
 	}
-	for i, segment := range message {
-		text := segment.Text
-		if segment.Type != "text" || strings.TrimSpace(text) == "" {
-			continue
-		}
-		match := geminiThinkingArgument.FindStringSubmatch(text)
-		if match == nil {
-			break
-		}
-		level := genai.ThinkingLevel(strings.ToUpper(match[1]))
-		if level == "MID" {
-			level = genai.ThinkingLevelMedium
-		}
-		cleaned := append([]bot.Segment(nil), message...)
-		cleaned[i].Text = text[len(match[0]):]
-		return cleaned, level
+	cleaned, level := parseEffort(message, geminiThinkingArgument)
+	if level == "mid" {
+		level = "medium"
 	}
-	return message, ""
+	return cleaned, genai.ThinkingLevel(strings.ToUpper(level))
 }
 
 func geminiThinkingConfig(modelName string, requested genai.ThinkingLevel) *genai.ThinkingConfig {
@@ -233,33 +206,5 @@ func geminiTools(modelName string) []*genai.Tool {
 	}
 	return []*genai.Tool{
 		{GoogleSearch: &genai.GoogleSearch{}},
-	}
-}
-
-func (*Gemini) ImageProcessing(imgData *bytes.Buffer) ([]byte, string, error) {
-	imgBody, err := io.ReadAll(imgData)
-	if err != nil {
-		return nil, "", err
-	}
-	switch imgType := http.DetectContentType(imgBody); imgType {
-	case "image/jpeg":
-		return imgBody, "jpeg", nil
-	case "image/png":
-		return imgBody, "png", nil
-	case "image/gif":
-		imgTemp, err := gif.Decode(bytes.NewReader(imgBody))
-		if err != nil {
-			return nil, "", err
-		}
-		buf := new(bytes.Buffer)
-		err = jpeg.Encode(buf, imgTemp, nil)
-		if err != nil {
-			return nil, "", err
-		}
-		imgBody = buf.Bytes()
-
-		return imgBody, "jpeg", nil
-	default:
-		return nil, "", fmt.Errorf("unsupported image type: %s", imgType)
 	}
 }

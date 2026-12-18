@@ -33,6 +33,9 @@ func TestLoadConfig_Valid(t *testing.T) {
 	if base.Config.Plugins.ChatAI.HistoryHours != 24 {
 		t.Fatal("expected default conversation expiry")
 	}
+	if grok := base.Config.Plugins.ChatAI.Grok; grok.Enable || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "high" {
+		t.Fatal("unexpected Grok defaults for existing configurations")
+	}
 	if base.Config.StartTime == 0 {
 		t.Fatal("Config.StartTime was not initialized")
 	}
@@ -57,6 +60,7 @@ func TestLoadConfig_Invalid(t *testing.T) {
 		{name: "jm password", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"enable":true}}}`, want: "jm.pdfPassword"},
 		{name: "jm remote directory", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"serverDataDir":"relative"}}}`, want: "serverDataDir"},
 		{name: "AI history", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"historyHours":-1}}}`, want: "historyHours"},
+		{name: "Grok effort", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"grok":{"reasoningEffort":"none"}}}}`, want: "grok.reasoningEffort"},
 		{name: "jm workers", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"chapterWorkers":-1}}}`, want: "jm.chapterWorkers"},
 		{name: "trailing value", content: `{"address":"http://127.0.0.1"} {}`, want: "multiple JSON values"},
 	}
@@ -163,6 +167,9 @@ func TestDefaultV2Configuration(t *testing.T) {
 	}
 	if !strings.HasPrefix(base.Config.Address, "http://") || base.Config.UpdateUrl != "" {
 		t.Fatal("unexpected V2 default endpoint")
+	}
+	if grok := base.Config.Plugins.ChatAI.Grok; !grok.Enable || grok.APIKey != "" || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "high" {
+		t.Fatal("unexpected default Grok configuration")
 	}
 	for _, rule := range base.Config.Plugins.Corpus.Rules {
 		if rule.Reply == "" && len(rule.Segments) == 0 {
