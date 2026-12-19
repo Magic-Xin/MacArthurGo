@@ -24,6 +24,7 @@ import (
 )
 
 type PicSearch struct {
+	commands          *regexp.Regexp
 	groupForward      bool
 	allowPrivate      bool
 	handleBannedHosts bool
@@ -52,6 +53,10 @@ type sauceNAOResponse struct {
 
 func registerPicSearch() error {
 	cfg := base.Config.Plugins.PicSearch
+	commands, err := compilePicCommands(cfg.Args)
+	if err != nil {
+		return fmt.Errorf("compile picSearch commands: %w", err)
+	}
 	asciiClient, err := ascii2d.NewClient(ascii2d.Config{
 		CloudflareBypassURL: cfg.ASCII2D.CloudflareBypassURL,
 		ProxyURL:            cfg.ASCII2D.ProxyURL,
@@ -91,6 +96,7 @@ func registerPicSearch() error {
 		}
 	}
 	picSearch := PicSearch{
+		commands:          commands,
 		groupForward:      cfg.GroupForward,
 		allowPrivate:      cfg.AllowPrivate,
 		handleBannedHosts: cfg.HandleBannedHosts,
@@ -133,10 +139,10 @@ func (p *PicSearch) ReceiveMessage(messageStruct *bot.Message, send bot.Session)
 	if !isGroup && !p.allowPrivate {
 		return
 	}
-	if !p.checkArgs(messageStruct.PlainText, base.Config.Plugins.PicSearch.Args) && (isGroup || messageStruct.Command != "") {
+	if (isGroup || messageStruct.Command != "") && (p.commands == nil || !p.commands.MatchString(messageStruct.PlainText)) {
 		return
 	}
-	isPurge := p.checkArgs(messageStruct.PlainText, []string{"purge"})
+	isPurge := picPurgePattern.MatchString(messageStruct.PlainText)
 	msg := messageStruct.Segments
 	for _, s := range msg {
 		if s.Type != bot.ReplyKind {
@@ -640,14 +646,19 @@ func hasGoogleLensResult(results [][]bot.Segment) bool {
 	return false
 }
 
-func (p *PicSearch) checkArgs(rawMsg string, args []string) bool {
+var picPurgePattern = regexp.MustCompile(`purge(?:$|\W)`)
+
+func compilePicCommands(args []string) (*regexp.Regexp, error) {
+	var patterns []string
 	for _, arg := range args {
-		quoted := regexp.QuoteMeta(arg)
-		if match := regexp.MustCompile(`(` + quoted + `$|` + quoted + `\W)`).FindStringIndex(rawMsg); match != nil {
-			return true
+		if arg != "" {
+			patterns = append(patterns, regexp.QuoteMeta(arg))
 		}
 	}
-	return false
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	return regexp.Compile(`(?:` + strings.Join(patterns, "|") + `)(?:$|\W)`)
 }
 
 func (p *PicSearch) HandleBannedHostsArray(str *string) {

@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"log"
 	"math/rand"
+	"time"
 )
 
+const repeatTTL = 24 * time.Hour
+
 type Repeat struct {
+	lastPruned        time.Time
 	Times             int64
 	Probability       float64
 	CommonProbability float64
@@ -17,8 +21,9 @@ type Repeat struct {
 }
 
 type repeatState struct {
-	digest string
-	count  int64
+	lastSeen time.Time
+	digest   string
+	count    int64
 }
 
 func registerRepeat() error {
@@ -64,8 +69,9 @@ func (r *Repeat) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 	}
 	group := messageStruct.GroupID
 	digest := essentials.Md5(msg)
-	previous, ok := r.repeatMap[group]
-	state := repeatState{digest: digest, count: 1}
+	now := time.Now()
+	previous, ok := r.previous(group, now)
+	state := repeatState{digest: digest, count: 1, lastSeen: now}
 	if ok && previous.digest == digest {
 		if previous.count >= r.Times && r.getRand(false) {
 			r.repeatMap[group] = state
@@ -89,4 +95,18 @@ func (r *Repeat) getRand(common bool) bool {
 		return r.CommonProbability > rand.Float64()
 	}
 	return r.Probability > rand.Float64()
+}
+
+// The plugin worker owns this map. Sweep on traffic instead of running an idle timer.
+func (r *Repeat) previous(group int64, now time.Time) (repeatState, bool) {
+	if now.Sub(r.lastPruned) >= time.Hour {
+		for id, state := range r.repeatMap {
+			if now.Sub(state.lastSeen) >= repeatTTL {
+				delete(r.repeatMap, id)
+			}
+		}
+		r.lastPruned = now
+	}
+	state, ok := r.repeatMap[group]
+	return state, ok && now.Sub(state.lastSeen) < repeatTTL
 }
