@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	groupSummaryMaxJobs              = 2
+	groupSummaryMaxJobs              = 3
 	groupSummaryMaxBytes             = 512 << 10
 	groupSummaryTimeout              = 10 * time.Minute
 	groupSummaryCooldown             = time.Hour

@@ -471,6 +471,7 @@ func TestGroupSummaryPlainTextIgnoresNonText(t *testing.T) {
 }
 
 func TestSummaryCapacityAndTextLimit(t *testing.T) {
+	const nextGroup = groupSummaryMaxJobs + 1
 	cfg := useChatTestConfig(t)
 	var clock atomic.Int64
 	clock.Store(time.Now().Unix())
@@ -479,12 +480,12 @@ func TestSummaryCapacityAndTextLimit(t *testing.T) {
 	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: calls}}
 	g.Start(session)
 	defer g.Stop()
-	for id := int64(1); id <= 3; id++ {
+	for id := int64(1); id <= nextGroup; id++ {
 		g.ReceiveMessage(summaryCommand(id, cfg.Admin, "enable"), session)
 		summaryAction(t, calls)
 	}
 	var first summaryCall
-	for id := int64(1); id <= 2; id++ {
+	for id := int64(1); id <= groupSummaryMaxJobs; id++ {
 		g.ReceiveMessage(summaryCommand(id, 2, "1h"), session)
 		expectSummaryStarted(t, calls)
 		fetch := summaryAction(t, calls)
@@ -492,7 +493,7 @@ func TestSummaryCapacityAndTextLimit(t *testing.T) {
 			first = fetch
 		}
 	}
-	g.ReceiveMessage(summaryCommand(3, 2, "1h"), session)
+	g.ReceiveMessage(summaryCommand(nextGroup, 2, "1h"), session)
 	if !strings.Contains(summaryReplyText(summaryAction(t, calls)), "已满") {
 		t.Fatal("capacity not enforced")
 	}
@@ -501,10 +502,10 @@ func TestSummaryCapacityAndTextLimit(t *testing.T) {
 		t.Fatal("text budget not enforced")
 	}
 	waitSummaryIdle(t, g, 1)
-	g.ReceiveMessage(summaryCommand(3, 2, "1h"), session)
+	g.ReceiveMessage(summaryCommand(nextGroup, 2, "1h"), session)
 	expectSummaryStarted(t, calls)
 	g.mu.Lock()
-	_, ok := g.inFlight[3].ctx.Deadline()
+	_, ok := g.inFlight[nextGroup].ctx.Deadline()
 	g.mu.Unlock()
 	if !ok {
 		t.Fatal("whole job has no deadline")
