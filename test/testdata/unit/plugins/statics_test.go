@@ -1,8 +1,11 @@
 package plugins
 
 import (
+	"MacArthurGo/internal/bot"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -55,5 +58,30 @@ func TestStaticsFlushFailurePreservesPendingCounts(t *testing.T) {
 	s.incrementMessage(time.Now().Format(staticsDateLayout), 1, 1)
 	if s.flush() == nil || len(s.dirty) != 1 {
 		t.Fatal("pending counts lost after write error")
+	}
+}
+
+func TestParallelChartsUseOrderedSnapshots(t *testing.T) {
+	cfg := useChatTestConfig(t)
+	cfg.Plugins.Statics.ChartArgsMap = map[string]string{"today": "/chart"}
+	s := &Statics{store: &staticsStore{data: make(map[statKey]hourlyCounts), dirty: make(map[statKey]hourlyCounts)}}
+	var api [2]chatAPI
+	var jobs [2]func()
+	for i := range jobs {
+		m := &bot.Message{Time: time.Now().Unix(), Scene: bot.Group, GroupID: 100, Command: "/chart"}
+		jobs[i] = s.PrepareMessage(m, api[i].session(t), false)
+		if jobs[i] == nil {
+			t.Fatal("missing render job")
+		}
+	}
+	var wg sync.WaitGroup
+	for _, job := range jobs {
+		wg.Go(job)
+	}
+	wg.Wait()
+	for i, want := range []string{"总计 1 条", "总计 2 条"} {
+		if got := api[i].last(t)[1].Text; !strings.Contains(got, want) {
+			t.Fatalf("chart %d: %s", i, got)
+		}
 	}
 }

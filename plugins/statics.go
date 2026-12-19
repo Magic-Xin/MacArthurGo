@@ -59,29 +59,42 @@ func (s *Statics) Stop() error {
 	return errors.Join(s.store.flush(), s.store.db.Close())
 }
 
-func (s *Statics) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
-	if messageStruct == nil || messageStruct.Scene != "group" || messageStruct.GroupID == 0 {
-		return
-	}
-	if s.store == nil {
-		if messageStruct.Command != "" {
-			send.Reply(messageStruct, bot.Text("群聊统计模块尚未完成初始化"))
-		}
-		return
-	}
-
-	at := time.Unix(messageStruct.Time, 0)
-	s.store.incrementMessage(at.Format(staticsDateLayout), messageStruct.GroupID, at.Hour())
-	if messageStruct.Command != "" {
-		if label, ok := essentials.CheckArgumentMap(messageStruct.Command, base.Config.Plugins.Statics.ChartArgsMap); ok {
-			s.respondWithChart(messageStruct, label, send)
-		}
+func (s *Statics) ReceiveMessage(m *bot.Message, send bot.Session) {
+	if render := s.PrepareMessage(m, send, false); render != nil {
+		render()
 	}
 }
 
-func (s *Statics) respondWithChart(messageStruct *bot.Message, label string, send bot.Session) {
+// Count in arrival order and capture the requested hour totals before rendering.
+func (s *Statics) PrepareMessage(m *bot.Message, send bot.Session, full bool) func() {
+	if m == nil || m.Scene != bot.Group || m.GroupID == 0 {
+		return nil
+	}
+	if s.store != nil {
+		at := time.Unix(m.Time, 0)
+		s.store.incrementMessage(at.Format(staticsDateLayout), m.GroupID, at.Hour())
+	}
+	if m.Command == "" {
+		return nil
+	}
+	label, ok := essentials.CheckArgumentMap(m.Command, base.Config.Plugins.Statics.ChartArgsMap)
+	if !ok {
+		return nil
+	}
+	if s.store == nil {
+		send.Reply(m, bot.Text("群聊统计模块尚未完成初始化"))
+		return nil
+	}
+	if full {
+		send.Reply(m, bot.Text("统计图生成任务已满，请稍后重试。"))
+		return nil
+	}
 	dateKey := resolveDateKey(label)
-	counts := s.store.getHourly(dateKey, messageStruct.GroupID)
+	counts := s.store.getHourly(dateKey, m.GroupID)
+	return func() { s.respondWithChart(m, label, dateKey, counts, send) }
+}
+
+func (s *Statics) respondWithChart(messageStruct *bot.Message, label, dateKey string, counts hourlyCounts, send bot.Session) {
 	var total int64
 	for _, c := range counts {
 		total += c
