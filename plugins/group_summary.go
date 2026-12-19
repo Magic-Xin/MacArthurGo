@@ -23,6 +23,9 @@ import (
 )
 
 const (
+	groupSummaryMaxJobs              = 2
+	groupSummaryMaxBytes             = 512 << 10
+	groupSummaryTimeout              = 10 * time.Minute
 	groupSummaryCooldown             = time.Hour
 	groupSummaryChunkBytes           = 24_000
 	groupSummaryPageSize             = 30
@@ -71,6 +74,7 @@ type summaryJob struct {
 	fetchDone  bool
 	seen       map[int64]bool
 	lines      []summaryMessage
+	textBytes  int
 	cancel     context.CancelFunc
 	ctx        context.Context
 }
@@ -81,16 +85,17 @@ type groupSummaryState struct {
 }
 
 type GroupSummary struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	apiKey    string
-	model     string
-	summarize summaryFunc
-	now       func() time.Time
-	ctx       context.Context
-	cancel    context.CancelFunc
-	send      bot.Session
-	inFlight  map[int64]*summaryJob
+	mu         sync.Mutex
+	db         *sql.DB
+	apiKey     string
+	model      string
+	summarize  summaryFunc
+	now        func() time.Time
+	ctx        context.Context
+	cancel     context.CancelFunc
+	send       bot.Session
+	inFlight   map[int64]*summaryJob
+	activeJobs int // Includes canceled jobs until their goroutines exit.
 
 	jobs    sync.WaitGroup
 	stopped bool
@@ -342,6 +347,8 @@ func (g *GroupSummary) triggerManual(message *bot.Message, send bot.Session, sel
 		response = "本群未开启手动总结，请管理员使用 /sum enable"
 	case g.inFlight[message.GroupID] != nil:
 		response = "本群正在生成总结，请稍后"
+	case g.activeJobs >= groupSummaryMaxJobs:
+		response = "群总结任务已满，请稍后再试"
 	case !isGroupSummaryAdmin(message.UserID) && now.Unix() < state.lastManual+int64(groupSummaryCooldown.Seconds()):
 		response = "本群每小时只能手动总结一次，请稍后再试"
 	default:
@@ -363,6 +370,7 @@ func (g *GroupSummary) triggerManual(message *bot.Message, send bot.Session, sel
 	go g.runSummaryJob(job)
 }
 
+var errSummaryTooLarge = errors.New("group summary exceeds text limit")
 var errNoSummaryMessages = errors.New("no text messages to summarize")
 
 func isGroupSummaryAdmin(userID int64) bool {
@@ -378,7 +386,7 @@ func (g *GroupSummary) startSummaryLocked(selfID, groupID int64, selection summa
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithCancel(g.ctx)
+	ctx, cancel := context.WithTimeout(g.ctx, groupSummaryTimeout)
 
 	job := &summaryJob{selfID: selfID, groupID: groupID, selection: selection,
 		until: now.Unix(), cancel: cancel, ctx: ctx, seen: make(map[int64]bool)}
@@ -386,6 +394,7 @@ func (g *GroupSummary) startSummaryLocked(selfID, groupID int64, selection summa
 		job.cutoff = now.Add(-time.Duration(selection.hours) * time.Hour).Unix()
 	}
 	g.inFlight[groupID] = job
+	g.activeJobs++
 	g.jobs.Add(1)
 	return job, nil
 }
@@ -451,7 +460,12 @@ func (g *GroupSummary) consumeHistoryPage(job *summaryJob, messages []bot.Messag
 		if name == "" {
 			name = strconv.FormatInt(message.UserID, 10)
 		}
-		job.lines = append(job.lines, summaryMessage{ID: message.Seq, Time: time.Unix(message.Time, 0), Name: name, Content: content})
+		size := len(name) + len(content) + 32
+		if size > groupSummaryMaxBytes-job.textBytes {
+			return errSummaryTooLarge
+		}
+		job.textBytes += size
+		job.lines = append(job.lines, summaryMessage{ID: message.Seq, Time: time.Unix(message.Time, 0), Name: strings.Clone(name), Content: strings.Clone(content)})
 	}
 	if len(messages) > 0 && oldest.Seq == 0 {
 		return errors.New("history page has no usable message IDs")
@@ -487,6 +501,7 @@ func (g *GroupSummary) runSummaryJob(job *summaryJob) {
 	defer job.cancel()
 	defer func() {
 		g.mu.Lock()
+		g.activeJobs--
 		if g.inFlight[job.groupID] == job {
 			delete(g.inFlight, job.groupID)
 		}
@@ -494,7 +509,16 @@ func (g *GroupSummary) runSummaryJob(job *summaryJob) {
 	}()
 	send := bot.Session{Ctx: job.ctx, API: g.send.API}
 	request := &bot.Message{Scene: bot.Group, GroupID: job.groupID}
+	defer func() {
+		if errors.Is(job.ctx.Err(), context.DeadlineExceeded) && g.ctx.Err() == nil {
+			g.send.Send(request, bot.Text("群总结超时，请缩小总结范围后重试"))
+		}
+	}()
 	if err := g.fetchHistory(job); err != nil {
+		if errors.Is(err, errSummaryTooLarge) {
+			send.Send(request, bot.Text("群聊记录过长，请缩小总结范围后重试"))
+			return
+		}
 		if job.ctx.Err() == nil {
 			log.Printf("Group history: %v", err)
 			send.Send(request, bot.Text("读取群聊历史失败，请稍后重试"))

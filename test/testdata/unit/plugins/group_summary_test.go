@@ -469,3 +469,44 @@ func TestGroupSummaryPlainTextIgnoresNonText(t *testing.T) {
 		t.Fatalf("image-only content = %q", got)
 	}
 }
+
+func TestSummaryCapacityAndTextLimit(t *testing.T) {
+	cfg := useChatTestConfig(t)
+	var clock atomic.Int64
+	clock.Store(time.Now().Unix())
+	g := newTestGroupSummary(t, t.TempDir(), &clock, make(chan []summaryMessage, 3))
+	calls := make(chan summaryCall, 15)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: calls}}
+	g.Start(session)
+	defer g.Stop()
+	for id := int64(1); id <= 3; id++ {
+		g.ReceiveMessage(summaryCommand(id, cfg.Admin, "enable"), session)
+		summaryAction(t, calls)
+	}
+	var first summaryCall
+	for id := int64(1); id <= 2; id++ {
+		g.ReceiveMessage(summaryCommand(id, 2, "1h"), session)
+		expectSummaryStarted(t, calls)
+		fetch := summaryAction(t, calls)
+		if id == 1 {
+			first = fetch
+		}
+	}
+	g.ReceiveMessage(summaryCommand(3, 2, "1h"), session)
+	if !strings.Contains(summaryReplyText(summaryAction(t, calls)), "已满") {
+		t.Fatal("capacity not enforced")
+	}
+	replyHistory(t, first, []bot.Message{historyMessage(1, 7, clock.Load(), strings.Repeat("x", groupSummaryMaxBytes))})
+	if !strings.Contains(summaryReplyText(summaryAction(t, calls)), "过长") {
+		t.Fatal("text budget not enforced")
+	}
+	waitSummaryIdle(t, g, 1)
+	g.ReceiveMessage(summaryCommand(3, 2, "1h"), session)
+	expectSummaryStarted(t, calls)
+	g.mu.Lock()
+	_, ok := g.inFlight[3].ctx.Deadline()
+	g.mu.Unlock()
+	if !ok {
+		t.Fatal("whole job has no deadline")
+	}
+}
