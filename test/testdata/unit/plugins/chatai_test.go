@@ -11,13 +11,21 @@ import (
 
 type chatAPI struct {
 	bot.API
-	refs    []bot.Ref
-	source  bot.Message
-	sent    [][]bot.Segment
-	targets []bot.Target
-	failure error
+	reactions []bot.Ref
+	refs      []bot.Ref
+	source    bot.Message
+	sent      [][]bot.Segment
+	targets   []bot.Target
+	failure   error
 }
 
+func (api *chatAPI) React(ctx context.Context, group, seq int64, emoji rune) error {
+	if emoji != '👀' {
+		panic("wrong reaction")
+	}
+	api.reactions = append(api.reactions, bot.Ref{Scene: bot.Group, Peer: group, Seq: seq})
+	return api.failure
+}
 func (api *chatAPI) session(t *testing.T) bot.Session { return bot.Session{Ctx: t.Context(), API: api} }
 func (api *chatAPI) GetMessage(_ context.Context, ref bot.Ref) (bot.Message, error) {
 	api.refs = append(api.refs, ref)
@@ -121,5 +129,29 @@ func TestChatAIGeminiCommandLookup(t *testing.T) {
 		if len(api.refs) != 1 || api.refs[0] != m.Reference(42) {
 			t.Fatal(api.refs)
 		}
+	}
+}
+
+func TestChatAIReactsOnlyToAcceptedGroupQuestions(t *testing.T) {
+	c := chatTestPlugin(t)
+	c.FullArgs = append(c.FullArgs, "/aihelp", "/ai帮助")
+	api := &chatAPI{}
+	m := chatTestOrigin()
+	c.ReceiveMessage(m, api.session(t))
+	c.ReceiveMessage(m, api.session(t)) // over quota
+	m.UserID = 777
+	c.ReceiveMessage(m, api.session(t)) // no permission
+	m.UserID = 201
+	m.Command = "/aihelp"
+	c.ReceiveMessage(m, api.session(t))
+	m.Command = "/chatai"
+	c.ReceiveMessage(m, api.session(t))
+	m.UserID = 1
+	m.Scene = bot.Friend
+	m.GroupID = 0
+	m.Command = "/q"
+	c.ReceiveMessage(m, api.session(t))
+	if len(api.reactions) != 1 || api.reactions[0].Peer != 100 || api.reactions[0].Seq != 300 {
+		t.Fatal(api.reactions)
 	}
 }

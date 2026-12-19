@@ -153,6 +153,7 @@ type API interface {
 	GetMessage(context.Context, Ref) (Message, error)
 	GroupHistory(context.Context, int64, int64, int) (HistoryPage, error)
 	Send(context.Context, Target, []Segment) (Receipt, error)
+	React(context.Context, int64, int64, rune) error
 	Nudge(context.Context, int64, int64) error
 	UploadFile(context.Context, Target, string, string) error
 }

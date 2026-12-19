@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -133,6 +134,17 @@ func (c *Client) UploadFile(ctx context.Context, t bot.Target, path, name string
 		URI  string `json:"file_uri"`
 		Name string `json:"file_name"`
 	}{t, uri.String(), name}, nil)
+}
+
+// Milky uses a decimal Unicode code point for an emoji reaction.
+func (c *Client) React(ctx context.Context, group, seq int64, emoji rune) error {
+	if group <= 0 || seq <= 0 || emoji <= 0 {
+		return errors.New("invalid group reaction")
+	}
+	return c.call(ctx, "send_group_message_reaction", map[string]any{
+		"group_id": group, "message_seq": seq, "reaction_type": "emoji",
+		"reaction": strconv.FormatInt(int64(emoji), 10), "is_add": true,
+	}, nil)
 }
 
 func (c *Client) Nudge(ctx context.Context, group, user int64) error {

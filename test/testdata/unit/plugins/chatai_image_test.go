@@ -47,10 +47,21 @@ func TestImageFollowup(t *testing.T) {
 			Data struct{ URI, Text string }
 		}
 	}
-	var lookups, calls, sends atomic.Int32
+	var reactions, lookups, calls, sends atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.URL.Path == "/api/send_group_message_reaction":
+			var req map[string]any
+			n := reactions.Add(1)
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["group_id"] != float64(100) || req["message_seq"] != float64(41+2*n) || req["reaction_type"] != "emoji" || req["reaction"] != "128064" || req["is_add"] != true || calls.Load() != n-1 {
+				t.Errorf("unexpected reaction: %v %v", req, err)
+			}
+			if n == 1 {
+				fmt.Fprint(w, `{"status":"failed","retcode":100,"message":"unsupported"}`)
+				return
+			}
+			fmt.Fprint(w, `{"status":"ok","retcode":0,"data":{}}`)
 		case r.URL.Path == "/api/get_message":
 			var ref bot.Ref
 			if err := json.NewDecoder(r.Body).Decode(&ref); err != nil || ref.Scene != bot.Group || ref.Peer != 100 {
@@ -136,6 +147,9 @@ func TestImageFollowup(t *testing.T) {
 		if err := json.Unmarshal(data, &turns); err != nil || len(turns) == 0 || turns[0].SourceSeq != 42 || len(turns[0].Parts) != 1 || !turns[0].Parts[0].Image {
 			t.Errorf("forward %d lost the original reference: %s", seq+1, data)
 		}
+	}
+	if reactions.Load() != 2 {
+		t.Fatal("missing group reaction")
 	}
 	if calls.Load() != 2 || sends.Load() != 2 || lookups.Load() != 2 {
 		t.Fatalf("model calls %d, forwards %d, source lookups %d", calls.Load(), sends.Load(), lookups.Load())

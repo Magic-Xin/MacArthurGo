@@ -182,6 +182,17 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		send.Send(messageStruct, bot.Text(help))
 		return
 	}
+	if messageStruct.Scene == bot.Group && messageStruct.Seq > 0 {
+		ctx, cancel := context.WithTimeout(send.Ctx, 2*time.Second)
+		err := send.API.React(ctx, messageStruct.GroupID, messageStruct.Seq, '👀')
+		cancel()
+		if send.Ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("ChatAI reaction failed: %v", err)
+		}
+	}
 	if c.beginChatReply(messageStruct, send) {
 		return
 	}
