@@ -37,14 +37,16 @@ Both commands display each signing time in ns, µs, ms or s according to its mag
 - Corpus rules keep `reply` as literal text. Convert embedded CQ codes to the new `segments` array. For example, a rule can use `"segments": [{"type":"text","text":"Hello"},{"type":"image","uri":"https://example.org/hello.png"}]`. Both `friend` and the old `private` scene name select friend messages.
 - Use `/bili_login` from the administrator's private chat. Login QR links are never posted to a group.
 - AI follow-ups to merged forwards use local SQLite records in `cache.db`. A confirmed send stores text, names, sender IDs and the source message sequence and positions of incoming images. The bot fetches those images again from the same chat for the next forward and for Gemini or Grok. If an image cannot be recovered, the bot asks for it again. Image bytes, temporary URLs and generated images are excluded from the record. Older text-only records cannot recover images. Lookups require the same bot, chat type, peer and message sequence, plus a bot-authored forward. Pre-migration forwards have no local history. The default `plugins.chatAI.historyHours` is 24. Set it to 0 to disable recording and lookup. Expired entries are excluded immediately and cleaned periodically while history is enabled.
-- Group summaries page through Milky history on demand using `next_message_seq`, up to 30 messages per request. Available history depends on the server. Up to two summaries run at once across all groups. Each job has a 10-minute timeout and a 512 KiB transcript budget.
+- Group summaries page through Milky history on demand using `next_message_seq`, up to 30 messages per request. Available history depends on the server. Up to three summaries run at once across all groups. Each job has a 10-minute timeout and a 512 KiB transcript budget.
 - JM uploads use `file://`. Both processes must be able to read the same files. Set `plugins.jm.dataDir` to the bot's directory and `plugins.jm.serverDataDir` to the absolute path of that directory as seen by Yogurt. Leave the latter empty when both paths are identical. Use a dedicated shared directory.
 
 ## Architecture and tests
 
 `internal/bot` defines messages, typed segments, references, receipts and the API used by plugins. `internal/adapter/milky` handles WebSocket events and HTTP calls. Plugins receive a parsed message and a session. They call `Send`, `Reply`, `Forward` or `Lookup` directly. A lost receipt never triggers automatic resend.
 
-The WebSocket reconnects with bounded exponential backoff. Each connection refreshes account and contact data. A failed refresh is retried after one minute. Each enabled plugin processes its own bounded queue in order. Command-only plugins skip unrelated messages. A full queue applies backpressure to the event stream. Shutdown cancels network requests and waits for workers before closing the database.
+The WebSocket reconnects with bounded exponential backoff. Each connection refreshes account and contact data. A failed refresh is retried after one minute. Command-only plugins skip unrelated messages. Each enabled plugin has its own bounded queue with 128 places in total. If a queue fills, the dispatcher skips that delivery for the saturated plugin, logs the running count and continues dispatching to other plugins. Shutdown cancels network requests and waits for workers before closing the database.
+
+Concurrency is built in and requires no configuration. Most plugins process up to six messages concurrently. Picture search uses three workers because each request already queries several services. Ban commands run in sequence. Repeat and group summary commands use six FIFO queues selected by chat ID, preserving order within a chat. Chats sharing one queue can wait for each other. ChatAI checks permissions and quotas in order before starting parallel requests. Group statistics count messages in order and render charts from snapshots. Concurrent lookups for the same video, uncached image or group membership can share a request.
 
 The test runner includes integration tests in `test/` and overlays package tests from `test/testdata/unit/`. The Milky tests use local mock servers. The lifecycle test starts the bot in a temporary directory, exercises the startup requests, banned-user filtering, private help and group image lookup, then interrupts the process and checks for a clean exit.
 
@@ -92,6 +94,8 @@ Group membership in `plugins.chatAI.groupWhitelist` supplies the default. Per-gr
 The administrator and users granted access with `/chatai add` keep their individual access across groups and in private chats. Use `/chatai del` to remove an individual grant. Only the administrator can change these settings. `/aihelp` and `/ai帮助` show the providers available to the caller.
 
 After permission and rate checks, ChatAI adds 👀 to the incoming group question using Milky 1.2. A failed reaction does not cancel the answer. Private messages, help and access commands skip reactions.
+
+ChatAI checks permissions and quotas in arrival order. Up to six questions can run concurrently across all providers, groups and private chats, including multiple questions from the same group. Answers are sent as they finish. When all six slots are busy, the bot asks the caller to retry without consuming RPM or adding a reaction.
 
 ### ChatAI rate limits
 
