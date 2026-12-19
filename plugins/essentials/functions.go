@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -77,7 +78,17 @@ func GetImageKey(imageURL string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(canonicalURL)))
 }
 
+var ErrImageSize = errors.New("image size limit exceeded")
+
 func FetchImageData(ctx context.Context, imageURL string) (*bytes.Buffer, error) {
+	return FetchImageDataLimit(ctx, imageURL, 20<<20)
+}
+
+// FetchImageDataLimit also enforces the limit when the HTTP response is chunked.
+func FetchImageDataLimit(ctx context.Context, imageURL string, limit int) (*bytes.Buffer, error) {
+	if limit <= 0 {
+		return nil, ErrImageSize
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
@@ -99,13 +110,18 @@ func FetchImageData(ctx context.Context, imageURL string) (*bytes.Buffer, error)
 	}
 
 	var imageData bytes.Buffer
-	const maxImageSize = 20 << 20
-	_, err = io.Copy(&imageData, io.LimitReader(resp.Body, maxImageSize+1))
+	if resp.ContentLength > int64(limit) {
+		return nil, ErrImageSize
+	}
+	if resp.ContentLength > 0 {
+		imageData.Grow(int(resp.ContentLength))
+	}
+	_, err = io.Copy(&imageData, io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if imageData.Len() > maxImageSize {
-		return nil, fmt.Errorf("image exceeds %d MiB", maxImageSize>>20)
+	if imageData.Len() > limit {
+		return nil, ErrImageSize
 	}
 
 	return &imageData, nil

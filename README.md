@@ -97,6 +97,8 @@ After permission and rate checks, ChatAI adds 👀 to the incoming group questio
 
 Set `plugins.chatAI.userRPM` and `plugins.chatAI.groupRPM` to positive integers and restart the bot. Missing or zero values default independently to 1 request per minute per user and 3 per group. All models share these limits. Each user's quota spans private chats and groups. A group request needs both quotas to be available. Each quota starts full and recovers one request every `60 / RPM` seconds.
 
+Gemini and Grok accept up to 8 images and 20 MiB total per request, including quoted history. Each image is limited to 24 megapixels. Oversized requests are rejected in full.
+
 ### Gemini
 
 - `/gp question` uses `gemini-4-neon`; `/gf question` uses `gemini-4-hydrogen`.

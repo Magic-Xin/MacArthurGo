@@ -141,18 +141,10 @@ func (c *Github) RequireConversation(ctx context.Context, conversation []TextMes
 		}
 	}(resp.Body)
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		res = append(res, fmt.Sprintf("Read body error: %v", err))
-		return res
-	}
-
 	var result Results
-	if err := json.Unmarshal(body, &result); err != nil {
-		res = append(res, fmt.Sprintf("Unmarshal error: %v", err))
-		return res
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+		return []string{"GitHub Models 响应无效或过大。"}
 	}
-
 	if len(result.Choices) == 0 {
 		res = append(res, "No choices found")
 		res = append(res, "抵达 Rate Limit, 请稍后再试或更换模型")

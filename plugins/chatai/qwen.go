@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 )
@@ -69,7 +70,7 @@ func (q *QWen) RequireConversation(ctx context.Context, conversation []TextMessa
 		Message   string `json:"message"`
 		RequestID string `json:"request_id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
 		log.Printf("QWen unmarshal error: %v", err)
 		res = append(res, fmt.Sprintf("QWen unmarshal error: %v", err))
 		return res

@@ -48,7 +48,22 @@ type grokPart struct {
 	ImageURL string `json:"image_url,omitempty"`
 }
 
+func grokImageURL(mime string, data []byte) string {
+	var out strings.Builder
+	prefix := "data:" + mime + ";base64,"
+	out.Grow(len(prefix) + base64.StdEncoding.EncodedLen(len(data)))
+	out.WriteString(prefix)
+	encoder := base64.NewEncoder(base64.StdEncoding, &out)
+	encoder.Write(data)
+	encoder.Close()
+	return out.String()
+}
+
 func grokInputs(ctx context.Context, turns []Turn) ([]grokInput, error) {
+	images, err := newImageBudget(turns)
+	if err != nil {
+		return nil, err
+	}
 	input := make([]grokInput, 0, len(turns))
 	for _, turn := range turns {
 		if len(turn.Content) == 0 {
@@ -64,11 +79,11 @@ func grokInputs(ctx context.Context, turns []Turn) ([]grokInput, error) {
 			case bot.TextKind:
 				parts = append(parts, grokPart{Type: "input_text", Text: seg.Text})
 			case bot.ImageKind:
-				data, mime, err := fetchChatImage(ctx, seg.URI)
+				data, mime, err := images.fetch(ctx, seg.URI)
 				if err != nil {
 					return nil, err
 				}
-				parts = append(parts, grokPart{Type: "input_image", ImageURL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)})
+				parts = append(parts, grokPart{Type: "input_image", ImageURL: grokImageURL(mime, data)})
 			}
 		}
 		input = append(input, grokInput{turn.Role, parts})
@@ -139,9 +154,12 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 		if item.Type == "image_generation_call" && item.Status == "completed" {
 			// Only image results contain base64 data. Other tools can return
 			// structured results that are internal to Grok.
-			var image []byte
+			var image string
 			if err := json.Unmarshal(item.Result, &image); err == nil && len(image) > 0 {
-				images = append(images, "base64://"+base64.StdEncoding.EncodeToString(image))
+				decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(image))
+				if n, err := io.Copy(io.Discard, decoder); err == nil && n > 0 {
+					images = append(images, "base64://"+image)
+				}
 			}
 			continue
 		}

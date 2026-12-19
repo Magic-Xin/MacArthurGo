@@ -31,12 +31,17 @@ type Gemini struct {
 func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Segment, history []Turn, modelName string) ([]string, error) {
 	originMessage, thinkingLevel := parseGeminiThinking(originMessage, modelName)
 	var contents []*genai.Content
-	for _, turn := range Conversation(history, originMessage) {
+	turns := Conversation(history, originMessage)
+	images, err := newImageBudget(turns)
+	if err != nil {
+		return nil, err
+	}
+	for _, turn := range turns {
 		var parts []*genai.Part
 		for _, msg := range turn.Content {
 			switch msg.Type {
 			case bot.ImageKind:
-				data, imgType, err := fetchChatImage(ctx, msg.URI)
+				data, imgType, err := images.fetch(ctx, msg.URI)
 				if err != nil {
 					return nil, err
 				}

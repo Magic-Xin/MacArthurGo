@@ -294,6 +294,10 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		send.Reply(messageStruct, bot.Text("AI 请求超时，请稍后重试"))
 		return
 	}
+	if errors.Is(modelErr, chatai.ErrChatImageLimit) {
+		send.Reply(messageStruct, bot.Text(chatai.ErrChatImageLimit.Error()))
+		return
+	}
 	if errors.Is(modelErr, chatai.ErrChatImage) {
 		send.Reply(messageStruct, bot.Text("图片读取失败，请重新发送图片后再试。"))
 		return
