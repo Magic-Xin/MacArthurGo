@@ -4,7 +4,7 @@ This development branch targets the Milky API provided by [Yogurt](https://githu
 
 ## Run from source
 
-Use the Go toolchain specified in `go.mod` with CGO enabled and a C/C++ compiler installed. Run from the repository root so the bot can find `jieba_dict`.
+Use the Go toolchain specified in `go.mod`. The packaged bot builds with CGO disabled.
 
 1. Copy `config.json.default` to `config.v2.json`. Keep the old configuration for rollback. A separate working directory also isolates the database and plugin state.
 2. Set `address` to the Milky HTTP(S) base URL, for example `http://127.0.0.1:3000` or `https://bot.example.org/milky`. A path prefix is supported. The client appends `/event` for WebSocket events and `/api/<method>` for HTTP calls. Old OneBot WebSocket addresses are rejected.
@@ -69,6 +69,7 @@ go run ./test/runner -race -count=1
 - BiliBili
   - Url parser (video, live)
   - AI Summarize
+- Hourly group message charts for today and yesterday. Changed counts are saved every 30 seconds in `statics.db` under `plugins.statics.dataDir`. Legacy daily JSON counts are imported without word frequencies.
 - Group chat summary
 - Picture Search
   - SauceNao

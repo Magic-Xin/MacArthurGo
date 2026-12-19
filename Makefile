@@ -19,13 +19,12 @@ LDFLAGS := -s -w -X MacArthurGo/base.Version=$(VERSION) -X MacArthurGo/base.Bran
 
 build:
 	mkdir -p $(BINDIR)
-	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./
 
 package: build
 	rm -rf $(STAGE)
 	mkdir -p $(STAGE)
 	cp $(BINARY) config.json.default $(STAGE)/
-	cp -R jieba_dict $(STAGE)/
 ifeq ($(GOOS),windows)
 	powershell.exe -NoProfile -Command "Compress-Archive -Path '$(STAGE)/*' -DestinationPath '$(ARCHIVE)' -Force"
 else

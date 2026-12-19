@@ -39,12 +39,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux C++ toolchain
-        if: matrix.goos == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential
-
       - name: Install Make on Windows
         if: matrix.goos == 'windows'
         shell: pwsh

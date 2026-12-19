@@ -133,22 +133,14 @@ type Configuration struct {
 			} `json:"googleLens"`
 		} `json:"picSearch"`
 		Statics struct {
-			Enable           bool              `json:"enable"`
-			ChartArgsMap     map[string]string `json:"chartArgsMap"`
-			WordCloudArgsMap map[string]string `json:"wordCloudArgsMap"`
-			StopWords        []string          `json:"stopWords"`
-			RetentionDays    int               `json:"retentionDays"`
-			DataDir          string            `json:"dataDir"`
-			Chart            struct {
+			Enable        bool              `json:"enable"`
+			ChartArgsMap  map[string]string `json:"chartArgsMap"`
+			RetentionDays int               `json:"retentionDays"`
+			DataDir       string            `json:"dataDir"`
+			Chart         struct {
 				Width  int `json:"width"`
 				Height int `json:"height"`
 			} `json:"chart"`
-			WordCloud struct {
-				Width    int    `json:"width"`
-				Height   int    `json:"height"`
-				MaxWords int    `json:"maxWords"`
-				FontFile string `json:"fontFile"`
-			} `json:"wordCloud"`
 		} `json:"statics"`
 		GroupSummary struct {
 			Model   string `json:"model"`

@@ -1,46 +1,59 @@
 package plugins
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
 
-type fixedTokenizer struct{ words []string }
-
-func (f fixedTokenizer) Cut(string, bool) []string { return f.words }
-func (fixedTokenizer) Free()                       {}
-
-func TestSegmentWordsFiltersShortWordsAndParticles(t *testing.T) {
-	s := &Statics{
-		tokenizer: fixedTokenizer{words: []string{"今天", "的", "天气", "真", "不错", "天气", "如果", "a", "Go"}},
-		stopWords: buildStopWords([]string{"如果"}),
+func TestStaticsImportsAndUpdatesOnlyChangedGroups(t *testing.T) {
+	dir := t.TempDir()
+	day := time.Now().Format(staticsDateLayout)
+	if err := os.WriteFile(filepath.Join(dir, day+".json"), []byte(`{"1":{"hourly":[3],"words":{"old":50}},"2":{"hourly":[7]}}`), 0600); err != nil {
+		t.Fatal(err)
 	}
-	got := s.segmentWords("今天的天气真不错，如果用 Go")
-	want := map[string]int{"今天": 1, "天气": 2, "不错": 1, "go": 1}
-	if len(got) != len(want) {
-		t.Fatalf("word frequencies = %#v, want %#v", got, want)
-	}
-	for word, count := range want {
-		if got[word] != count {
-			t.Errorf("frequency of %q = %d, want %d", word, got[word], count)
+	open := func() *staticsStore {
+		s, err := newStaticsStore(dir, 2)
+		if err != nil {
+			t.Fatal(err)
 		}
+		t.Cleanup(func() { s.db.Close() })
+		return s
+	}
+	s := open()
+	if s.getHourly(day, 1)[0] != 3 || len(s.dirty) != 0 {
+		t.Fatal("legacy import failed")
+	}
+	s.incrementMessage(day, 1, 0)
+	if len(s.dirty) != 1 || s.getHourly(day, 1)[0] != 4 {
+		t.Fatal("expected one updated group")
+	}
+	if err := s.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.dirty) != 0 {
+		t.Fatal("flush left dirty groups")
+	}
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	if s.getHourly(day, 1)[0] != 4 || s.getHourly(day, 2)[0] != 7 {
+		t.Fatal("counts lost or imported twice")
+	}
+	if img, err := new(Statics).renderLineChart(day, s.getHourly(day, 1)); err != nil || len(img) == 0 {
+		t.Fatalf("chart: %v", err)
 	}
 }
-
-func TestStaticsStoreKeepsUpdatesAfterSnapshot(t *testing.T) {
-	store, err := newStaticsStore(t.TempDir(), 2)
+func TestStaticsFlushFailurePreservesPendingCounts(t *testing.T) {
+	s, err := newStaticsStore(t.TempDir(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const date = "2026-09-22"
-	store.incrementMessage(date, 1, 12)
-	versionAtSnapshot := store.dirtyDates[date]
-	store.addWordCounts(date, 1, map[string]int{"测试": 1})
-	store.clearDirtyDate(date, versionAtSnapshot)
-	if _, ok := store.dirtyDates[date]; !ok {
-		t.Fatal("new update was cleared by an older snapshot")
-	}
-	if err := store.flushDate(date); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := store.dirtyDates[date]; ok {
-		t.Fatal("completed flush left date dirty")
+	s.db.Close()
+	s.incrementMessage(time.Now().Format(staticsDateLayout), 1, 1)
+	if s.flush() == nil || len(s.dirty) != 1 {
+		t.Fatal("pending counts lost after write error")
 	}
 }
