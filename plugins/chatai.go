@@ -128,39 +128,51 @@ func newChatAIPlugin() (*essentials.Plugin, error) {
 		groupForward: base.Config.Plugins.ChatAI.GroupForward,
 		panGu:        base.Config.Plugins.ChatAI.PanGu,
 	}
-	plugin := &essentials.Plugin{CommandsOnly: true,
-		Name:    "chatAI",
-		Enabled: base.Config.Plugins.ChatAI.Enable,
-		Args:    append(fullArgs, "/chatai"),
-		Handler: &chatAI,
+	plugin := &essentials.Plugin{
+		CommandsOnly: true,
+		Name:         "chatAI",
+		Enabled:      base.Config.Plugins.ChatAI.Enable,
+		Args:         append(fullArgs, "/chatai"),
+		Handler:      &chatAI,
 	}
 
 	return plugin, nil
 }
 
-func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
-	if messageStruct == nil {
-		return
+func (c *ChatAI) ReceiveMessage(m *bot.Message, send bot.Session) {
+	if job := c.PrepareMessage(m, send, false); job != nil {
+		job()
+	}
+}
+
+func (c *ChatAI) PrepareMessage(messageStruct *bot.Message, send bot.Session, full bool) func() {
+	if messageStruct == nil || send.Ctx.Err() != nil {
+		return nil
 	}
 	if messageStruct.Command == "/chatai" {
 		manageChatAccess(messageStruct, send)
-		return
+		return nil
 	}
 	if !essentials.CheckArgumentArray(messageStruct.Command, c.FullArgs) {
-		return
+		return nil
 	}
 
 	if len(messageStruct.Args) < 1 {
-		return
+		return nil
 	}
 	var help string
 	if messageStruct.Command == "/aihelp" || messageStruct.Command == "/ai帮助" {
 		help = c.chatHelp(messageStruct)
 		if help == "" {
-			return
+			return nil
 		}
 	} else if !c.chatAccessAllowed(messageStruct) {
-		return
+		return nil
+	}
+	// Reject overload before charging either RPM bucket.
+	if help == "" && full {
+		send.Reply(messageStruct, bot.Text("AI 任务已满，请稍后重试。"))
+		return nil
 	}
 	userWait, groupWait := c.limits.take(messageStruct, time.Now())
 	if userWait > 0 || groupWait > 0 {
@@ -176,10 +188,17 @@ func (c *ChatAI) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		seconds := (max(userWait, groupWait) + time.Second - 1) / time.Second
 		text := fmt.Sprintf("已超出%s RPM，还需等待 %d 秒。", scope, seconds)
 		send.Reply(messageStruct, bot.Text(text))
-		return
+		return nil
 	}
 	if help != "" {
 		send.Send(messageStruct, bot.Text(help))
+		return nil
+	}
+	return func() { c.runQuestion(messageStruct, send) }
+}
+
+func (c *ChatAI) runQuestion(messageStruct *bot.Message, send bot.Session) {
+	if send.Ctx.Err() != nil {
 		return
 	}
 	if messageStruct.Scene == bot.Group && messageStruct.Seq > 0 {
