@@ -10,9 +10,12 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type DailyWaifu struct {
+	loads singleflight.Group
 	mu    sync.Mutex
 	cache map[int64]map[int64]bot.Contact
 	day   int64
@@ -56,20 +59,37 @@ func (d *DailyWaifu) refresh(send bot.Session, force bool) {
 	}
 }
 
-// Serialize lazy loads with the scheduled refresh. A failed fetch never
-// replaces a valid pairing, and no user messages are retained for retries.
+// Join simultaneous loads for one group without holding the cache lock
+// during Milky requests. Published pairings are immutable.
 func (d *DailyWaifu) pairs(send bot.Session, group int64, force bool) (map[int64]bot.Contact, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	now := time.Now().In(shanghai)
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, shanghai).Unix()
-	if d.day != day {
+	d.mu.Lock()
+	if d.day < day {
 		d.cache = make(map[int64]map[int64]bot.Contact)
 		d.day = day
 	}
-	if cached := d.cache[group]; cached != nil && !force {
+	cached := d.cache[group]
+	d.mu.Unlock()
+	if cached != nil && !force {
 		return cached, nil
 	}
+	value, err, _ := d.loads.Do(fmt.Sprintf("%d/%d", day, group), func() (any, error) {
+		d.mu.Lock()
+		cached := d.cache[group]
+		d.mu.Unlock()
+		if cached != nil && !force {
+			return cached, nil
+		}
+		return d.loadPairs(send, group, day)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return value.(map[int64]bot.Contact), nil
+}
+
+func (d *DailyWaifu) loadPairs(send bot.Session, group, day int64) (map[int64]bot.Contact, error) {
 	users, err := send.API.Members(send.Ctx, group)
 	if err != nil {
 		return nil, err
@@ -89,7 +109,11 @@ func (d *DailyWaifu) pairs(send bot.Session, group int64, force bool) (map[int64
 	if n := len(users); n > 1 && n%2 != 0 {
 		pairs[users[n-1].UserID] = users[r.Intn(n-1)]
 	}
-	d.cache[group] = pairs
+	d.mu.Lock()
+	if d.day == day {
+		d.cache[group] = pairs
+	}
+	d.mu.Unlock()
 	return pairs, nil
 }
 

@@ -21,9 +21,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type PicSearch struct {
+	searches          singleflight.Group
 	commands          *regexp.Regexp
 	groupForward      bool
 	allowPrivate      bool
@@ -192,11 +195,14 @@ func (p *PicSearch) ReceiveMessage(messageStruct *bot.Message, send bot.Session)
 				continue
 			}
 
-			imageResult := p.searchImage(send.Ctx, imgURL)
-			result = append(result, imageResult...)
-			if isCacheableSearchResult(imageResult) {
-				p.storeCachedResult(key, imageResult, cached)
-			}
+			value, _, _ := p.searches.Do(key, func() (any, error) {
+				imageResult := p.searchImage(send.Ctx, imgURL)
+				if isCacheableSearchResult(imageResult) {
+					p.storeCachedResult(key, imageResult, cached)
+				}
+				return imageResult, nil
+			})
+			result = append(result, value.([][]bot.Segment)...)
 
 		}
 	}

@@ -19,10 +19,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 type Bili struct {
+	videos      singleflight.Group
 	AiSummarize *AISummarize
 }
 
@@ -33,6 +38,8 @@ type BiliLogin struct {
 }
 
 type AISummarize struct {
+	loggingIn    atomic.Bool
+	loginMu      sync.RWMutex
 	Enabled      bool
 	GroupForward bool
 	LoginInfo    *BiliLogin
@@ -149,29 +156,25 @@ func (b *Bili) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		}
 	}
 
-	var (
-		videoData *VideoData
-		liveData  *LiveData
-	)
-
 	if videoID, ok := urlmatch.BiliVideoID(rawMsg); ok {
-		videoData = b.getVideoData(send.Ctx, videoID)
-	} else if roomID, ok := urlmatch.BiliLiveRoomID(rawMsg); ok {
-		liveData = b.getLiveData(send.Ctx, roomID)
-	} else {
-		return
-	}
-
-	if videoData != nil {
-		e, r := b.AiSummarize.Summarize(send.Ctx, videoData, true)
-		if len(r) > 0 {
-			videoData.Summary = "AI 视频总结：" + r[0]
-		} else {
-			videoData.Summary = e
+		value, _, _ := b.videos.Do(videoID, func() (any, error) {
+			video := b.getVideoData(send.Ctx, videoID)
+			if video != nil {
+				summary, lines := b.AiSummarize.Summarize(send.Ctx, video, true)
+				if len(lines) > 0 {
+					summary = "AI 视频总结：" + lines[0]
+				}
+				video.Summary = summary
+			}
+			return video, nil
+		})
+		if video := value.(*VideoData); video != nil {
+			send.Reply(messageStruct, video.Segments()...)
 		}
-		send.Reply(messageStruct, videoData.Segments()...)
-	} else if liveData != nil {
-		send.Reply(messageStruct, liveData.Segments()...)
+	} else if roomID, ok := urlmatch.BiliLiveRoomID(rawMsg); ok {
+		if live := b.getLiveData(send.Ctx, roomID); live != nil {
+			send.Reply(messageStruct, live.Segments()...)
+		}
 	}
 }
 
@@ -310,6 +313,11 @@ func (b *Bili) getLiveDataFromAPI(ctx context.Context, roomID, apiBase string) *
 }
 
 func (a *AISummarize) Login(messageStruct *bot.Message, send bot.Session) {
+	if !a.loggingIn.CompareAndSwap(false, true) {
+		send.Reply(messageStruct, bot.Text("正在等待扫码登录，请勿重复发起"))
+		return
+	}
+	defer a.loggingIn.Store(false)
 	const genQr = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 	const login = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
 
@@ -358,7 +366,9 @@ func (a *AISummarize) Login(messageStruct *bot.Message, send bot.Session) {
 			if len(resp.Cookies()) == 0 {
 				return
 			}
+			a.loginMu.Lock()
 			a.LoginInfo = &BiliLogin{Cookies: resp.Cookies(), RefreshToken: status.Data.RefreshToken, TimeStamp: status.Data.Timestamp}
+			a.loginMu.Unlock()
 			a.SaveLoginInfo()
 			send.Send(messageStruct, bot.Text("登录成功"))
 			return
@@ -520,8 +530,13 @@ func (a *AISummarize) requireSummarize(ctx context.Context, url string) (*biliCo
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 	req.Header.Set("Connection", "keep-alive")
 
-	for _, c := range a.LoginInfo.Cookies {
-		req.AddCookie(c)
+	a.loginMu.RLock()
+	login := a.LoginInfo
+	a.loginMu.RUnlock()
+	if login != nil {
+		for _, c := range login.Cookies {
+			req.AddCookie(c)
+		}
 	}
 
 	response, err := essentials.HTTPClient.Do(req)
@@ -602,6 +617,7 @@ func signAndGenerateURL(ctx context.Context, urlStr string) (string, error) {
 var wbiKeys WbiKeys
 
 type WbiKeys struct {
+	refresh        singleflight.Group
 	Img            string
 	Sub            string
 	Mixin          string
@@ -610,7 +626,14 @@ type WbiKeys struct {
 
 // Sign 为链接签名
 func (wk *WbiKeys) Sign(ctx context.Context, u *url.URL) (err error) {
-	if err = wk.update(ctx); err != nil {
+	// Share refreshes and snapshot the result before another refresh starts.
+	mixin, err, _ := wk.refresh.Do("nav", func() (any, error) {
+		if err := wk.update(ctx); err != nil {
+			return nil, err
+		}
+		return wk.Mixin, nil
+	})
+	if err != nil {
 		return err
 	}
 
@@ -622,7 +645,7 @@ func (wk *WbiKeys) Sign(ctx context.Context, u *url.URL) (err error) {
 
 	// [url.Values.Encode] 内会对参数排序,
 	// 且遍历 map 时本身就是无序的
-	hash := md5.Sum([]byte(values.Encode() + wk.Mixin)) // Calculate w_rid
+	hash := md5.Sum([]byte(values.Encode() + mixin.(string))) // Calculate w_rid
 	values.Set("w_rid", hex.EncodeToString(hash[:]))
 	u.RawQuery = values.Encode()
 	return nil

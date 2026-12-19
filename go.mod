@@ -15,6 +15,7 @@ require (
 	github.com/vinta/pangu v3.0.0+incompatible
 	github.com/wcharczuk/go-chart/v2 v2.1.2
 	golang.org/x/image v0.49.0
+	golang.org/x/sync v0.25.0
 	google.golang.org/genai v1.85.0
 )
 
