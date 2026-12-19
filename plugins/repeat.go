@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"log"
 	"math/rand"
+	"sync"
 	"time"
 )
 
 const repeatTTL = 24 * time.Hour
 
 type Repeat struct {
+	mu                sync.Mutex
 	lastPruned        time.Time
 	Times             int64
 	Probability       float64
@@ -33,9 +35,10 @@ func registerRepeat() error {
 		CommonProbability: base.Config.Plugins.Repeat.CommonProbability,
 	}
 	plugin := &essentials.Plugin{
-		Name:    "随机复读",
-		Enabled: base.Config.Plugins.Repeat.Enable,
-		Handler: &repeat,
+		GroupOrdered: true,
+		Name:         "随机复读",
+		Enabled:      base.Config.Plugins.Repeat.Enable,
+		Handler:      &repeat,
 	}
 	return essentials.Register(plugin)
 }
@@ -64,30 +67,29 @@ func (r *Repeat) ReceiveMessage(messageStruct *bot.Message, send bot.Session) {
 		return
 	}
 
+	if r.shouldRepeat(messageStruct.GroupID, essentials.Md5(msg)) {
+		send.Send(messageStruct, message...)
+	}
+}
+
+func (r *Repeat) shouldRepeat(group int64, digest string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.repeatMap == nil {
 		r.repeatMap = make(map[int64]repeatState)
 	}
-	group := messageStruct.GroupID
-	digest := essentials.Md5(msg)
 	now := time.Now()
 	previous, ok := r.previous(group, now)
 	state := repeatState{digest: digest, count: 1, lastSeen: now}
 	if ok && previous.digest == digest {
 		if previous.count >= r.Times && r.getRand(false) {
 			r.repeatMap[group] = state
-			send.Send(messageStruct, message...)
-			return
+			return true
 		}
 		state.count = previous.count + 1
 	}
 	r.repeatMap[group] = state
-	if !ok {
-		return
-	}
-
-	if r.getRand(true) {
-		send.Send(messageStruct, message...)
-	}
+	return ok && r.getRand(true)
 }
 
 func (r *Repeat) getRand(common bool) bool {
@@ -97,7 +99,7 @@ func (r *Repeat) getRand(common bool) bool {
 	return r.Probability > rand.Float64()
 }
 
-// The plugin worker owns this map. Sweep on traffic instead of running an idle timer.
+// The caller holds mu. Sweep on traffic instead of running an idle timer.
 func (r *Repeat) previous(group int64, now time.Time) (repeatState, bool) {
 	if now.Sub(r.lastPruned) >= time.Hour {
 		for id, state := range r.repeatMap {

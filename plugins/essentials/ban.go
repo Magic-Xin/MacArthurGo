@@ -13,11 +13,13 @@ var BanList Ban
 
 func registerBan() error {
 	BanList = Ban{}
-	plugin := &Plugin{CommandsOnly: true,
-		Name:    "ban",
-		Enabled: true,
-		Args:    []string{"/ban", "/unban", "/ban-list"},
-		Handler: &BanList,
+	plugin := &Plugin{
+		Workers:      1,
+		CommandsOnly: true,
+		Name:         "ban",
+		Enabled:      true,
+		Args:         []string{"/ban", "/unban", "/ban-list"},
+		Handler:      &BanList,
 	}
 	return Register(plugin)
 }

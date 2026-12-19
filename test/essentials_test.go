@@ -90,7 +90,7 @@ func TestGetImageKey_RKeyDoesNotChangeImageIdentity(t *testing.T) {
 
 func TestPlugin_SerializesStatefulCallbacks(t *testing.T) {
 	handler := &concurrencyHandler{}
-	plugin := &essentials.Plugin{Name: "serialized", Enabled: true, Handler: handler}
+	plugin := &essentials.Plugin{Name: "serialized", Workers: 1, Enabled: true, Handler: handler}
 
 	var group sync.WaitGroup
 	for range 20 {

@@ -9,12 +9,20 @@ import (
 	"log"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 )
 
 // Handler is the event-facing portion of a plugin. Optional background work
 // belongs in Starter so it can share the application's cancellation context.
 type Handler interface {
 	ReceiveMessage(*bot.Message, bot.Session)
+}
+
+// A PreparedHandler checks permissions and updates quotas in arrival order.
+// It may reply immediately and return nil, or return work for a free slot.
+// When full, only the synchronous part runs (e.g. admin commands).
+type PreparedHandler interface {
+	PrepareMessage(*bot.Message, bot.Session, bool) func()
 }
 
 type Starter interface {
@@ -35,7 +43,12 @@ type Plugin struct {
 	CommandsOnly bool
 	Handler      Handler
 
-	mu sync.Mutex
+	// A single worker preserves arrival order. GroupOrdered uses one FIFO per
+	// shard so messages for the same group always reach the same worker.
+	Workers      int
+	GroupOrdered bool
+
+	mu sync.RWMutex
 }
 
 var registry = struct {
@@ -81,22 +94,31 @@ func PluginCount() int {
 	return len(registry.plugins)
 }
 
-// Each plugin consumes its own bounded FIFO. A slow HTTP query cannot hold
-// another plugin's lock. Backpressure only begins when a queue fills.
+const (
+	defaultWorkers  = 6
+	pluginQueueSize = 128
+)
+
 type subscription struct {
-	queue        chan *bot.Message
-	commands     []string
-	commandsOnly bool
+	plugin  *Plugin
+	queues  []chan *bot.Message
+	skipped atomic.Uint64
 }
 
 type Dispatcher struct {
-	queues []subscription
+	queues []*subscription
 	wg     sync.WaitGroup
 }
 
 func StartPlugins(session bot.Session) *Dispatcher {
+	return StartDispatcher(session, Plugins())
+}
+
+// StartDispatcher starts the given plugins. Cancel the session and call Wait
+// before releasing plugin-owned resources.
+func StartDispatcher(session bot.Session, plugins []*Plugin) *Dispatcher {
 	d := &Dispatcher{}
-	for _, plugin := range Plugins() {
+	for _, plugin := range plugins {
 		if !plugin.Enabled {
 			continue
 		}
@@ -106,37 +128,91 @@ func StartPlugins(session bot.Session) *Dispatcher {
 		if worker, ok := plugin.Handler.(Background); ok {
 			d.wg.Go(func() { defer recoverPlugin(plugin.Name, "background"); worker.Run(session) })
 		}
-		queue := make(chan *bot.Message, 128)
-		d.queues = append(d.queues, subscription{queue: queue, commands: plugin.Args, commandsOnly: plugin.CommandsOnly})
-		d.wg.Go(func() {
-			for {
-				select {
-				case <-session.Ctx.Done():
-					return
-				case m := <-queue:
-					if session.Ctx.Err() != nil {
-						return
-					}
-					plugin.HandleMessage(m, session)
-				}
+		workers := plugin.Workers
+		if workers <= 0 {
+			workers = defaultWorkers
+		}
+		handle := plugin.HandleMessage
+		if prepared, ok := plugin.Handler.(PreparedHandler); ok {
+			handle = d.prepareHandler(plugin.Name, prepared, workers)
+			workers = 1
+		}
+		count := 1
+		if plugin.GroupOrdered {
+			count = workers
+		}
+		sub := &subscription{plugin: plugin, queues: make([]chan *bot.Message, count)}
+		for i := range sub.queues {
+			size := pluginQueueSize / count
+			if i < pluginQueueSize%count {
+				size++
 			}
-		})
+			sub.queues[i] = make(chan *bot.Message, max(1, size))
+		}
+		d.queues = append(d.queues, sub)
+		for i := range workers {
+			queue := sub.queues[i%count]
+			d.wg.Go(func() {
+				for {
+					select {
+					case <-session.Ctx.Done():
+						return
+					case m := <-queue:
+						if session.Ctx.Err() != nil {
+							return
+						}
+						handle(m, session)
+					}
+				}
+			})
+		}
 	}
 	return d
 }
 
+// One worker admits jobs in sequence. Running jobs can only release slots.
+func (d *Dispatcher) prepareHandler(name string, h PreparedHandler, limit int) func(*bot.Message, bot.Session) {
+	slots := make(chan struct{}, limit)
+	return func(m *bot.Message, s bot.Session) {
+		defer recoverPlugin(name, "prepare")
+		full := len(slots) == cap(slots)
+		job := h.PrepareMessage(m, s, full)
+		if job == nil || full || s.Ctx.Err() != nil {
+			return
+		}
+		slots <- struct{}{}
+		d.wg.Go(func() {
+			defer func() { <-slots }()
+			defer recoverPlugin(name, "job")
+			job()
+		})
+	}
+}
+
 func (d *Dispatcher) Dispatch(ctx context.Context, m *bot.Message) {
-	if m == nil || len(m.Segments) == 0 || BanList.IsBanned(m.UserID) || base.Config.Debug && m.UserID != base.Config.Admin {
+	if ctx.Err() != nil || m == nil || len(m.Segments) == 0 || BanList.IsBanned(m.UserID) || base.Config.Debug && m.UserID != base.Config.Admin {
 		return
 	}
+	peer := m.GroupID
+	if m.Scene == bot.Friend {
+		peer = m.UserID
+	}
 	for _, sub := range d.queues {
-		if sub.commandsOnly && !CheckArgumentArray(m.Command, sub.commands) {
+		p := sub.plugin
+		if p.CommandsOnly && !CheckArgumentArray(m.Command, p.Args) {
 			continue
 		}
+		queue := sub.queues[uint64(peer)%uint64(len(sub.queues))]
 		select {
-		case sub.queue <- m:
+		case queue <- m:
 		case <-ctx.Done():
 			return
+		default:
+			// A saturated plugin must not stall the WebSocket or other plugins.
+			// Log at powers of two to avoid turning bursts into a log flood.
+			if n := sub.skipped.Add(1); n&(n-1) == 0 {
+				log.Printf("Plugin %q queue full, skipped %d messages since startup", p.Name, n)
+			}
 		}
 	}
 }
@@ -170,8 +246,13 @@ func (p *Plugin) HandleMessage(message *bot.Message, send bot.Session) {
 	if p == nil || !p.Enabled {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.Workers == 1 {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+	} else {
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+	}
 	defer recoverPlugin(p.Name, "message")
 	p.Handler.ReceiveMessage(message, send)
 }

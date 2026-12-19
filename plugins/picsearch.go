@@ -110,6 +110,7 @@ func registerPicSearch() error {
 		googleLensClient:  googleClient,
 	}
 	plugin := &essentials.Plugin{
+		Workers: 3,
 		Name:    "搜图",
 		Enabled: cfg.Enable,
 		Args:    cfg.Args,

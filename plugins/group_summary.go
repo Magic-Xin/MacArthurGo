@@ -107,11 +107,13 @@ func registerGroupSummary() error {
 	if err != nil {
 		return err
 	}
-	return essentials.Register(&essentials.Plugin{CommandsOnly: true,
-		Name:    "群聊 AI 总结",
-		Enabled: true,
-		Args:    []string{"/sum", "/总结"},
-		Handler: plugin,
+	return essentials.Register(&essentials.Plugin{
+		GroupOrdered: true,
+		CommandsOnly: true,
+		Name:         "群聊 AI 总结",
+		Enabled:      true,
+		Args:         []string{"/sum", "/总结"},
+		Handler:      plugin,
 	})
 }
 
