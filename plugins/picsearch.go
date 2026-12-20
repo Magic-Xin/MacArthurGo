@@ -161,15 +161,22 @@ func (p *PicSearch) ReceiveMessage(messageStruct *bot.Message, send bot.Session)
 		break
 	}
 	var result [][]bot.Segment
+	acknowledged := false
 	start := time.Now()
 	for _, c := range msg {
 		switch c.Type {
-		case "image":
-			send.Send(messageStruct, bot.Text("正在搜索中，请稍等"))
+		case bot.ImageKind:
 			imgURL := c.URI
 			if strings.TrimSpace(imgURL) == "" {
 				result = append(result, []bot.Segment{bot.Text("图片地址无效，无法搜图")})
 				continue
+			}
+			if !acknowledged {
+				send.Acknowledge(messageStruct)
+				if send.Ctx.Err() != nil {
+					return
+				}
+				acknowledged = true
 			}
 
 			key := "v2:" + essentials.GetImageKey(imgURL)

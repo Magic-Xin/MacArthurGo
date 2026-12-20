@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 )
 
 type Scene string
@@ -162,6 +163,19 @@ type API interface {
 type Session struct {
 	Ctx context.Context
 	API API
+}
+
+// Acknowledge marks the incoming group message without making a successful
+// reaction a prerequisite for handling the request.
+func (s Session) Acknowledge(m *Message) {
+	if m.Scene != Group || m.GroupID <= 0 || m.Seq <= 0 || s.Ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.Ctx, 2*time.Second)
+	defer cancel()
+	if err := s.API.React(ctx, m.GroupID, m.Seq, '👀'); err != nil && s.Ctx.Err() == nil {
+		log.Printf("Group message reaction failed: %v", err)
+	}
 }
 
 func (s Session) Send(m *Message, parts ...Segment) (Receipt, error) {
