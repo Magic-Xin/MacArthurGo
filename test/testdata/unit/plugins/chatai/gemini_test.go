@@ -44,7 +44,7 @@ func TestParseGeminiThinking(t *testing.T) {
 	} {
 		t.Run(test.text, func(t *testing.T) {
 			message := []bot.Segment{bot.Reply(42), bot.Text(test.text), bot.Image("keep.png"), bot.Text("high later")}
-			got, level := parseGeminiThinking(message, GeminiProModel)
+			got, level := ParseGeminiThinking(message, GeminiProModel)
 			if level != test.level || got[1].Text != test.want || got[0].Type != "reply" || got[2].Type != "image" || got[3].Text != "high later" {
 				t.Fatalf("parsed = %#v, %q", got, level)
 			}
@@ -54,7 +54,7 @@ func TestParseGeminiThinking(t *testing.T) {
 		})
 	}
 	message := []bot.Segment{bot.Text("high draw")}
-	if got, level := parseGeminiThinking(message, GeminiImageModel); level != "" || got[0].Text != "high draw" {
+	if got, level := ParseGeminiThinking(message, GeminiImageModel); level != "" || got[0].Text != "high draw" {
 		t.Fatalf("image command consumed thinking argument: %#v, %q", got, level)
 	}
 }
@@ -66,8 +66,12 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 		quoted                          bool
 	}{
 		{"pro default", GeminiProModel, "explain", "explain", genai.ThinkingLevelMedium, false},
+		{"pro xhigh", GeminiProModel, "XHIGH explain", "explain", genai.ThinkingLevelXhigh, true},
+		{"pro literal minimal", GeminiProModel, "minimal explain", "minimal explain", genai.ThinkingLevelMedium, false},
 		{"pro high", GeminiProModel, "high explain", "explain", genai.ThinkingLevelHigh, false},
 		{"flash default", GeminiFlashModel, "explain", "explain", genai.ThinkingLevelMedium, false},
+		{"flash minimal", GeminiFlashModel, "minimal explain", "explain", genai.ThinkingLevelMinimal, false},
+		{"flash xhigh", GeminiFlashModel, "xhigh high school", "high school", genai.ThinkingLevelXhigh, false},
 		{"flash low", GeminiFlashModel, "low explain", "explain", genai.ThinkingLevelLow, false},
 		{"flash mid", GeminiFlashModel, "mid explain", "explain", genai.ThinkingLevelMedium, false},
 		{"flash medium", GeminiFlashModel, "medium explain", "explain", genai.ThinkingLevelMedium, false},
@@ -168,6 +172,8 @@ func TestGeminiFailedRequestIncludesThinkingLevel(t *testing.T) {
 	}{
 		{"pro default", GeminiProModel, "medium", ""},
 		{"flash default", GeminiFlashModel, "medium", ""},
+		{"pro xhigh", GeminiProModel, "xhigh", genai.ThinkingLevelXhigh},
+		{"flash minimal", GeminiFlashModel, "minimal", genai.ThinkingLevelMinimal},
 		{"pro high", GeminiProModel, "high", genai.ThinkingLevelHigh},
 		{"flash low", GeminiFlashModel, "low", genai.ThinkingLevelLow},
 	} {

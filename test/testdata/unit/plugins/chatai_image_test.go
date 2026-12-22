@@ -24,8 +24,8 @@ import (
 func TestImageFollowup(t *testing.T) {
 	plugin := chatTestPlugin(t)
 	plugin.groupForward, plugin.historyTTL = true, time.Hour
-	plugin.Gemini = &chatai.Gemini{Enabled: true, ApiKey: "test", ArgsMap: map[string]string{"flash": "/gh"}}
-	plugin.FullArgs = []string{"/gh"}
+	plugin.Gemini = &chatai.Gemini{Enabled: true, ApiKey: "test", ArgsMap: map[string]string{"flash": "/gh", "pro": "/gn"}}
+	plugin.FullArgs = []string{"/gh", "/gn"}
 	if err := essentials.OpenDatabase(t.TempDir() + "/cache.db"); err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +47,8 @@ func TestImageFollowup(t *testing.T) {
 			Data struct{ URI, Text string }
 		}
 	}
+	const question = "按照每年10月更新一代Intel桌面CPU的惯例，为什么ultra 300一直没有出"
+	const followup = "high school 的意思是什么"
 	var reactions, lookups, calls, sends atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -98,7 +100,7 @@ func TestImageFollowup(t *testing.T) {
 					t.Errorf("request %d: wrong image bytes or MIME type", n)
 				}
 				for i, turn := range c[1:] {
-					if turn.Role != []string{"user", "model", "user"}[i] || len(turn.Parts) != 1 || turn.Parts[0].Text != []string{"question", "answer1", "followup"}[i] {
+					if turn.Role != []string{"user", "model", "user"}[i] || len(turn.Parts) != 1 || turn.Parts[0].Text != []string{question, "answer1", followup}[i] {
 						t.Errorf("request %d: unexpected turn %d: %+v", n, i+1, turn)
 					}
 				}
@@ -120,8 +122,9 @@ func TestImageFollowup(t *testing.T) {
 			if len(nodes) != int(2*n+1) || nodes[0].ID != 101 || nodes[0].Name != "A" || len(nodes[0].Segments) != 1 || nodes[0].Segments[0].Type != "image" || nodes[0].Segments[0].Data.URI != fmt.Sprintf("http://%s/image/%d", r.Host, n) {
 				t.Errorf("forward %d: missing A's image: %+v", n, nodes)
 			} else {
+				want := []string{question, "[gemini-4-helium] [high] answer:\nanswer1", followup, "[gemini-4-neon] [xhigh] answer:\nanswer2"}
 				for i, node := range nodes[1:] {
-					if node.ID != []int64{200, 900, 201, 900}[i] || len(node.Segments) != 1 || !strings.HasSuffix(node.Segments[0].Data.Text, []string{"question", "answer1", "followup", "answer2"}[i]) {
+					if node.ID != []int64{200, 900, 201, 900}[i] || len(node.Segments) != 1 || node.Segments[0].Data.Text != want[i] {
 						t.Errorf("forward %d: unexpected node %d: %+v", n, i+1, node)
 					}
 				}
@@ -134,18 +137,25 @@ func TestImageFollowup(t *testing.T) {
 	defer server.Close()
 	t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
 	send := bot.Session{Ctx: t.Context(), API: milky.New(server.URL, "")}
-	for i, q := range []string{"question", "followup"} {
+	for i, q := range []string{"/gh high " + question, "/gn xhigh " + followup} {
 		seq := int64(43 + 2*i)
-		m := &bot.Message{SelfID: 900, Scene: bot.Group, GroupID: 100, UserID: int64(200 + i), Seq: seq, Segments: []bot.Segment{bot.Reply(seq - 1), bot.Text("/gh " + q)}}
+		m := &bot.Message{SelfID: 900, Scene: bot.Group, GroupID: 100, UserID: int64(200 + i), Seq: seq, Segments: []bot.Segment{bot.Reply(seq - 1), bot.Text(q)}}
 		m.Parse()
+		raw := m.Args[1].Text
 		plugin.ReceiveMessage(m, send)
+		if m.Args[1].Text != raw || m.Segments[1].Text != q {
+			t.Fatal("effort parsing mutated the incoming message")
+		}
 		data, err := essentials.LoadConversation(conversationRef(m, seq+1), time.Hour)
 		if err != nil || len(data) == 0 || bytes.Contains(data, []byte(server.URL)) || bytes.Contains(data, []byte("private-id")) || bytes.Contains(data, []byte(encoded)) {
 			t.Fatalf("invalid snapshot: %s, %v", data, err)
 		}
 		var turns []savedTurn
 		if err := json.Unmarshal(data, &turns); err != nil || len(turns) == 0 || turns[0].SourceSeq != 42 || len(turns[0].Parts) != 1 || !turns[0].Parts[0].Image {
-			t.Errorf("forward %d lost the original reference: %s", seq+1, data)
+			t.Fatalf("forward %d lost the original reference: %s", seq+1, data)
+		}
+		if len(turns) != 3+2*i || turns[1+2*i].Text != []string{question, followup}[i] {
+			t.Fatalf("unexpected saved question: %s", data)
 		}
 	}
 	if reactions.Load() != 2 {

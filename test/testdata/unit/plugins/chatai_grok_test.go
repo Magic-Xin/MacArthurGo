@@ -192,6 +192,9 @@ func TestGrokImageFollowup(t *testing.T) {
 	first := &bot.Message{SelfID: 900, Scene: bot.Group, GroupID: 100, UserID: 200, Seq: 42, Segments: []bot.Segment{bot.Text("/gr low question"), bot.Image("https://image.example/first")}}
 	first.Parse()
 	plugin.ReceiveMessage(first, session)
+	if got := api.last(t)[0].Nodes[0].Segments[0].Text; got != "question" {
+		t.Fatalf("unexpected Grok forward prompt %q", got)
+	}
 	second := &bot.Message{SelfID: 900, Scene: bot.Group, GroupID: 100, UserID: 201, Seq: 44, Segments: []bot.Segment{bot.Reply(43), bot.Text("/gr followup")}}
 	second.Parse()
 	plugin.ReceiveMessage(second, session)

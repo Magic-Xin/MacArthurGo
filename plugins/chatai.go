@@ -217,8 +217,8 @@ func (c *ChatAI) chatHelp(m *bot.Message) string {
 		text += fmt.Sprintf("QWen:\n%s: %s\n\n", c.QWen.Model, c.QWen.Args)
 	}
 	if c.Gemini != nil && c.Gemini.Enabled && chatProviderAllowed(m, "gemini") {
-		text += fmt.Sprintf("Gemini:\n%s: %s\n%s: %s\n%s: %s\nThinking: %s %s 后可选 low、mid/medium、high，默认 medium\n\n",
-			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["pro"], c.Gemini.ArgsMap["flash"])
+		text += fmt.Sprintf("Gemini:\n%s: %s 可选 minimal、low、medium、high、xhigh\n%s: %s 可选 low、medium、high、xhigh\n两者默认 medium，也可用 mid 简写。\n%s: %s\n\n",
+			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"])
 	}
 	if c.Grok.Enabled && chatProviderAllowed(m, "grok") {
 		text += fmt.Sprintf("Grok:\n%s: %s\n推理等级可选 low、medium、high、xhigh，默认 %s。\n\n",
@@ -233,18 +233,21 @@ func (c *ChatAI) chatHelp(m *bot.Message) string {
 }
 
 func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, send bot.Session) {
-	message := messageStruct.Args
+	prompt := messageStruct.Args
 	var history []chatai.Turn
 	if quoted != nil {
 		history = quoted.turns
 	}
-	conversation := chatai.TextMessages(chatai.Conversation(history, message))
+	provider, key := c.chatRoute(messageStruct.Command)
+	var conversation []chatai.TextMessage
+	if provider != "gemini" && provider != "grok" {
+		conversation = chatai.TextMessages(chatai.Conversation(history, prompt))
+	}
 
 	ctx, cancel := context.WithTimeout(send.Ctx, 3*time.Minute)
 	defer cancel()
 	var res []string
 	var modelErr error
-	provider, key := c.chatRoute(messageStruct.Command)
 	switch provider {
 	case "chatgpt":
 		res = c.ChatGPT.RequireConversation(ctx, conversation)
@@ -262,19 +265,23 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		default:
 			return
 		}
-		res, modelErr = c.Gemini.RequireConversation(ctx, message, history, model)
+		cleaned, level := chatai.ParseGeminiThinking(prompt, model)
+		prompt = cleaned
+		turns := chatai.Conversation(history, prompt)
+		if len(turns) == 1 && len(turns[0].Content) == 0 {
+			send.Reply(messageStruct, bot.Text("请在指令后输入问题或附上图片。"))
+			return
+		}
+		res, modelErr = c.Gemini.GenerateConversation(ctx, turns, model, level)
 	case "grok":
-		prompt, effort := c.Grok.ParsePrompt(message)
+		var effort string
+		prompt, effort = c.Grok.ParsePrompt(prompt)
 		turns := chatai.Conversation(history, prompt)
 		if len(turns) == 1 && len(turns[0].Content) == 0 {
 			send.Reply(messageStruct, bot.Text("请在指令后输入问题或附上图片。"))
 			return
 		}
 		res, modelErr = c.Grok.RequireConversation(ctx, turns, effort)
-		// Keep the effort selector out of the saved user turn on follow-ups.
-		cleaned := *messageStruct
-		cleaned.Args = prompt
-		messageStruct = &cleaned
 	case "github":
 		switch key {
 		case "4o":
@@ -317,10 +324,14 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		}
 		return
 	}
+	// Forward and persist exactly the prompt used for this request. The original
+	// message is shared with other plugins and must remain unchanged.
+	origin := *messageStruct
+	origin.Args = prompt
 	if quoted != nil {
-		c.sendChatResponseWithHistory(messageStruct, res, send, quoted.forwarded, quoted.sources...)
+		c.sendChatResponseWithHistory(&origin, res, send, quoted.forwarded, quoted.sources...)
 	} else {
-		c.sendChatResponse(messageStruct, res, send)
+		c.sendChatResponse(&origin, res, send)
 	}
 }
 

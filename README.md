@@ -105,10 +105,13 @@ Gemini and Grok accept up to 8 images and 20 MiB total per request, including qu
 
 ### Gemini
 
-- `/gp question` uses `gemini-4-neon`; `/gf question` uses `gemini-4-helium`.
-- Add `low`, `mid`/`medium`, or `high` as a separate word immediately after the
-  command to choose a thinking level, for example `/gp high question` or `/gf mid question`.
-- Group forward replies preserve the sender and command-stripped prompt,
+- Helium (`/gf` by default) accepts `minimal`, `low`, `medium`, `high` and `xhigh`.
+- Neon (`/gp` by default) accepts `low`, `medium`, `high` and `xhigh`.
+- Both default to `medium` and accept `mid` as an alias. Put the level immediately
+  after the command as a separate word, e.g. `/gf minimal question` or `/gp xhigh question`.
+  A level unsupported by that model remains part of the question.
+- Gemini and Grok omit the command and recognized effort from the question
+  in group forwards and saved history. Each forward keeps the original sender,
   followed by one `[model] [effort] answer:` node,
   for example `[gemini-4-neon] [medium] answer:`.
   Quoted messages also appear with their original sender before the prompt.
@@ -116,9 +119,7 @@ Gemini and Grok accept up to 8 images and 20 MiB total per request, including qu
 - If Milky explicitly rejects a group forward, the bot replies to the original
   request with the same complete answer in one normal message, preserving the
   `[model] [effort] answer:` heading. Duplicate failure receipts do not resend it.
-- Without a level, reasoning defaults to `medium`, matching the official default
-  for both models. `mid` is displayed as `medium`.
-  Thinking remains enabled; thought summaries are not requested or included in replies.
+- The bot does not request or display thought summaries.
   See [Google's thinking documentation](https://ai.google.dev/gemini-api/docs/generate-content/thinking).
 
 ### Grok

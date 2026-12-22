@@ -19,7 +19,7 @@ const (
 	GeminiImageModel = "gemini-3-pro-image-preview"
 )
 
-var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(low|mid|medium|high)(?:\s+|$)`)
+var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(minimal|low|mid|medium|high|xhigh)(?:\s+|$)`)
 
 type Gemini struct {
 	Enabled     bool
@@ -29,9 +29,14 @@ type Gemini struct {
 }
 
 func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Segment, history []Turn, modelName string) ([]string, error) {
-	originMessage, thinkingLevel := parseGeminiThinking(originMessage, modelName)
+	prompt, level := ParseGeminiThinking(originMessage, modelName)
+	return g.GenerateConversation(ctx, Conversation(history, prompt), modelName, level)
+}
+
+// GenerateConversation uses already parsed turns so a second leading word
+// such as "high" in "low high school" remains part of the question.
+func (g *Gemini) GenerateConversation(ctx context.Context, turns []Turn, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
 	var contents []*genai.Content
-	turns := Conversation(history, originMessage)
 	images, err := newImageBudget(turns)
 	if err != nil {
 		return nil, err
@@ -121,13 +126,15 @@ func IsGeminiTextModel(modelName string) bool {
 	return modelName == GeminiFlashModel || modelName == GeminiProModel
 }
 
-// Only the first text argument after the command selects a thinking level.
-// Copy the changed segment so quote handling can reuse the original request.
-func parseGeminiThinking(message []bot.Segment, modelName string) ([]bot.Segment, genai.ThinkingLevel) {
+// ParseGeminiThinking consumes only a leading selector supported by the model.
+func ParseGeminiThinking(message []bot.Segment, modelName string) ([]bot.Segment, genai.ThinkingLevel) {
 	if !IsGeminiTextModel(modelName) {
 		return message, ""
 	}
 	cleaned, level := parseEffort(message, geminiThinkingArgument)
+	if level == "minimal" && modelName != GeminiFlashModel {
+		return message, ""
+	}
 	if level == "mid" {
 		level = "medium"
 	}
