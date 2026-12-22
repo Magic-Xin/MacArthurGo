@@ -92,7 +92,7 @@ func TestChatAIBotForwardContextAndReplyOrder(t *testing.T) {
 			}
 			nodesToSave := []bot.Node{
 				{UserID: 200, Name: "user", Segments: []bot.Segment{bot.Text("以前的问题")}},
-				{UserID: 900, Name: "bot", Segments: []bot.Segment{bot.Text("[gemini-4-hydrogen] [medium] answer:\n以前的回答")}},
+				{UserID: 900, Name: "bot", Segments: []bot.Segment{bot.Text("[gemini-4-helium] [medium] answer:\n以前的回答")}},
 			}
 			if err := essentials.SaveConversation(conversationRef(origin, 42), historySnapshot(nodesToSave)); err != nil {
 				t.Fatal(err)

@@ -16,7 +16,7 @@ import (
 )
 
 func TestConversationCleansOnlyAssistantHeadings(t *testing.T) {
-	const heading = "[gemini-4-hydrogen] [medium] answer:\n"
+	const heading = "[gemini-4-helium] [medium] answer:\n"
 	for _, test := range []struct {
 		name, text, want string
 		role             Role
@@ -58,7 +58,7 @@ func TestTextProvidersSerializeConversationRoles(t *testing.T) {
 	t.Cleanup(func() { essentials.HTTPClient = previous })
 	turns := Conversation([]Turn{
 		{Role: RoleUser, Content: []bot.Segment{bot.Text("previous question")}},
-		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
+		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-helium] [medium] answer:\nprevious answer")}},
 	}, []bot.Segment{bot.Reply(42), bot.Text("current question")})
 	want := []TextMessage{{RoleUser, "previous question"}, {RoleAssistant, "previous answer"}, {RoleUser, "current question"}}
 	for _, provider := range []string{"ChatGPT", "Qwen", "Github"} {
@@ -113,6 +113,9 @@ func TestGeminiSerializesUserModelUserConversation(t *testing.T) {
 			_, _ = w.Write(pngData)
 			return
 		}
+		if !strings.HasSuffix(r.URL.Path, "/models/gemini-4-helium:generateContent") {
+			t.Errorf("unexpected Gemini request path: %s", r.URL.Path)
+		}
 		var request struct {
 			Contents         []*genai.Content
 			GenerationConfig struct{ ThinkingConfig *genai.ThinkingConfig }
@@ -152,14 +155,14 @@ func TestGeminiSerializesUserModelUserConversation(t *testing.T) {
 	g := &Gemini{ApiKey: "test", httpOptions: genai.HTTPOptions{BaseURL: server.URL}}
 	history := []Turn{
 		{Role: RoleUser, Content: []bot.Segment{bot.Text("high previous question")}},
-		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-hydrogen] [medium] answer:\nprevious answer")}},
+		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-helium] [medium] answer:\nprevious answer")}},
 	}
 	history[1].Content = append(history[1].Content, bot.Image(server.URL+"/image"))
 	responses, err := g.RequireConversation(t.Context(), []bot.Segment{bot.Reply(42), bot.Text("low current question")}, history, GeminiFlashModel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(responses) != 1 || !strings.HasSuffix(responses[0], "reply") {
+	if len(responses) != 1 || responses[0] != "[gemini-4-helium] [low] answer:\nreply" {
 		t.Fatalf("response=%#v", responses)
 	}
 }

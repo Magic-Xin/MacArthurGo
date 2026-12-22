@@ -265,7 +265,7 @@ func TestGrokRegistrationAndHelp(t *testing.T) {
 		m.Parse()
 		plugin.HandleMessage(m, api.session(t))
 		help := api.last(t)[0].Text
-		if !strings.Contains(help, "gemini-4-hydrogen: /gf") {
+		if !strings.Contains(help, "gemini-4-helium: /gf") {
 			t.Fatal(help)
 		}
 		if cmd == "" {

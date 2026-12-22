@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	GeminiFlashModel = "gemini-4-hydrogen"
+	GeminiFlashModel = "gemini-4-helium"
 	GeminiProModel   = "gemini-4-neon"
 	GeminiImageModel = "gemini-3-pro-image-preview"
 )

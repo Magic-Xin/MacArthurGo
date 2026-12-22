@@ -105,7 +105,7 @@ Gemini and Grok accept up to 8 images and 20 MiB total per request, including qu
 
 ### Gemini
 
-- `/gp question` uses `gemini-4-neon`; `/gf question` uses `gemini-4-hydrogen`.
+- `/gp question` uses `gemini-4-neon`; `/gf question` uses `gemini-4-helium`.
 - Add `low`, `mid`/`medium`, or `high` as a separate word immediately after the
   command to choose a thinking level, for example `/gp high question` or `/gf mid question`.
 - Group forward replies preserve the sender and command-stripped prompt,
