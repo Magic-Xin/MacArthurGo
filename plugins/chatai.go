@@ -217,7 +217,7 @@ func (c *ChatAI) chatHelp(m *bot.Message) string {
 		text += fmt.Sprintf("QWen:\n%s: %s\n\n", c.QWen.Model, c.QWen.Args)
 	}
 	if c.Gemini != nil && c.Gemini.Enabled && chatProviderAllowed(m, "gemini") {
-		text += fmt.Sprintf("Gemini:\n%s: %s 可选 minimal、low、medium、high、xhigh\n%s: %s 可选 low、medium、high、xhigh\n两者默认 medium，也可用 mid 简写。\n%s: %s\n\n",
+		text += fmt.Sprintf("Gemini:\n%s: %s 可选 minimal、low、medium(默认)、high、xhigh\n%s: %s 可选 low、medium(默认)、high、xhigh\n%s: %s\n\n",
 			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"])
 	}
 	if c.Grok.Enabled && chatProviderAllowed(m, "grok") {

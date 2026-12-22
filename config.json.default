@@ -134,8 +134,8 @@
       "gemini": {
         "enable": true,
         "argsMap": {
-            "flash": "/gf",
-            "pro": "/gp",
+            "flash": "/gh",
+            "pro": "/gn",
             "image": "/gi"
         },
         "apiKey": ""

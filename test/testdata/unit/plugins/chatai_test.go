@@ -117,11 +117,21 @@ func TestChatAIForwardFallback(t *testing.T) {
 		})
 	}
 }
+func TestChatAIGeminiEffortHelp(t *testing.T) {
+	c := chatTestPlugin(t)
+	c.Gemini = &chatai.Gemini{Enabled: true, ArgsMap: map[string]string{"flash": "/gh", "pro": "/gn", "image": "/gi"}}
+	help := c.chatHelp(chatTestOrigin())
+	const want = "gemini-4-helium: /gh 可选 minimal、low、medium(默认)、high、xhigh\ngemini-4-neon: /gn 可选 low、medium(默认)、high、xhigh\n"
+	if !strings.Contains(help, want) || strings.Contains(help, "mid") {
+		t.Fatalf("unexpected Gemini help: %s", help)
+	}
+}
+
 func TestChatAIGeminiCommandLookup(t *testing.T) {
-	for _, cmd := range []string{"/gp", "/gf"} {
+	for _, cmd := range []string{"/gn", "/gh"} {
 		plugin := chatTestPlugin(t)
-		plugin.Gemini = &chatai.Gemini{Enabled: true, ArgsMap: map[string]string{"pro": "/gp", "flash": "/gf"}}
-		plugin.FullArgs = []string{"/gp", "/gf"}
+		plugin.Gemini = &chatai.Gemini{Enabled: true, ArgsMap: map[string]string{"pro": "/gn", "flash": "/gh"}}
+		plugin.FullArgs = []string{"/gn", "/gh"}
 		m := chatTestOrigin()
 		m.Command = cmd
 		api := &chatAPI{}

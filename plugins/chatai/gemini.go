@@ -19,7 +19,7 @@ const (
 	GeminiImageModel = "gemini-3-pro-image-preview"
 )
 
-var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(minimal|low|mid|medium|high|xhigh)(?:\s+|$)`)
+var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(minimal|low|medium|high|xhigh)(?:\s+|$)`)
 
 type Gemini struct {
 	Enabled     bool
@@ -134,9 +134,6 @@ func ParseGeminiThinking(message []bot.Segment, modelName string) ([]bot.Segment
 	cleaned, level := parseEffort(message, geminiThinkingArgument)
 	if level == "minimal" && modelName != GeminiFlashModel {
 		return message, ""
-	}
-	if level == "mid" {
-		level = "medium"
 	}
 	return cleaned, genai.ThinkingLevel(strings.ToUpper(level))
 }

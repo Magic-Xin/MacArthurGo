@@ -105,10 +105,10 @@ Gemini and Grok accept up to 8 images and 20 MiB total per request, including qu
 
 ### Gemini
 
-- Helium (`/gf` by default) accepts `minimal`, `low`, `medium`, `high` and `xhigh`.
-- Neon (`/gp` by default) accepts `low`, `medium`, `high` and `xhigh`.
-- Both default to `medium` and accept `mid` as an alias. Put the level immediately
-  after the command as a separate word, e.g. `/gf minimal question` or `/gp xhigh question`.
+- Helium (`/gh` by default) accepts `minimal`, `low`, `medium`, `high` and `xhigh`.
+- Neon (`/gn` by default) accepts `low`, `medium`, `high` and `xhigh`.
+- Both default to `medium`. Put the level immediately
+  after the command as a separate word, e.g. `/gh minimal question` or `/gn xhigh question`.
   A level unsupported by that model remains part of the question.
 - Gemini and Grok omit the command and recognized effort from the question
   in group forwards and saved history. Each forward keeps the original sender,
