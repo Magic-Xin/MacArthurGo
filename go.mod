@@ -11,7 +11,7 @@ require (
 	github.com/pdfcpu/pdfcpu v0.16.4
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/serpapi/serpapi-golang v1.5.0
-	github.com/tidwall/pretty v1.3.1
+	github.com/tidwall/pretty v1.3.2
 	github.com/vinta/pangu v3.0.0+incompatible
 	github.com/wcharczuk/go-chart/v2 v2.1.2
 	golang.org/x/image v0.49.0
@@ -35,7 +35,7 @@ require (
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
 	github.com/hhrutter/tiff v1.0.8 // indirect
-	github.com/mattn/go-runewidth v0.0.33 // indirect
+	github.com/mattn/go-runewidth v0.0.34 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.9.35500 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/xdg-go/stringprep v1.0.5 // indirect
@@ -51,7 +51,7 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/api v0.319.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5 // indirect
 	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
