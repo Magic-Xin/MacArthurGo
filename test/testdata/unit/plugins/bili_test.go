@@ -103,6 +103,68 @@ func TestBiliLiveData(t *testing.T) {
 	}
 }
 
+func TestBiliSummaryLoginDiagnosis(t *testing.T) {
+	previous := essentials.HTTPClient
+	t.Cleanup(func() {
+		essentials.HTTPClient = previous
+		wbiKeys = WbiKeys{}
+	})
+	for _, tc := range []struct {
+		name      string
+		code      int
+		noCookie  bool
+		nav, want string
+	}{
+		{"logged in", -504, false, `{"code":0,"data":{"isLogin":true}}`, "登录状态正常"},
+		{"invalid session", -504, false, `{"code":-101,"data":{"isLogin":false}}`, "私聊 /bili_login"},
+		{"nav unavailable", -504, false, `{"code":-504}`, "无法确认登录状态"},
+		{"missing cookie", -504, true, "", "缺少 SESSDATA"},
+		{"unauthenticated", -101, false, "", "私聊 /bili_login"},
+		{"other error", -403, false, "", "code -403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const endpoint = "https://api.bilibili.com/x/web-interface/view/conclusion/get"
+			a := &AISummarize{}
+			if !tc.noCookie {
+				a.LoginInfo = &BiliLogin{Cookies: []*http.Cookie{{Name: "SESSDATA", Value: "test-session"}, {Name: "other", Value: "test-other"}}}
+			}
+			checks := 0
+			essentials.HTTPClient = &http.Client{Transport: chatTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/x/web-interface/view/conclusion/get" {
+					return grokTestResponse(200, fmt.Sprintf(`{"code":%d}`, tc.code)), nil
+				}
+				if r.URL.String() != "https://api.bilibili.com/x/web-interface/nav" {
+					t.Fatalf("unexpected endpoint %s", r.URL.Path)
+				}
+				if r.Header.Get("Cookie") == "" {
+					return grokTestResponse(200, `{"code":-101,"data":{"wbi_img":{"img_url":"https://example.org/0123456789abcdef0123456789abcdef.png","sub_url":"https://example.org/0123456789abcdef0123456789abcdef.png"}}}`), nil
+				}
+				checks++
+				if r.Header.Get("Cookie") != "SESSDATA=test-session" {
+					t.Fatal("login check should only send the session cookie")
+				}
+				return grokTestResponse(200, tc.nav), nil
+			})}
+			for i := range 2 {
+				_, err := a.requestSummary(t.Context(), endpoint, true)
+				if err == nil || strings.Contains(err.Error(), "test-session") || (i == 0 && !strings.Contains(err.Error(), tc.want)) {
+					t.Fatalf("unexpected diagnosis: %v", err)
+				}
+				if tc.code == -504 && !strings.Contains(err.Error(), "总结服务调用超时") {
+					t.Fatal(err)
+				}
+			}
+			wantChecks := 0
+			if tc.nav != "" {
+				wantChecks = 1
+			}
+			if checks != wantChecks {
+				t.Fatalf("login checks = %d, want %d", checks, wantChecks)
+			}
+		})
+	}
+}
+
 func TestSaveBiliLoginInfoRestrictsExistingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bili_info.dat")
 	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {

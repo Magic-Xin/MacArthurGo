@@ -10,6 +10,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -32,18 +33,22 @@ type Bili struct {
 }
 
 type BiliLogin struct {
-	Cookies      []*http.Cookie
-	RefreshToken string
-	TimeStamp    int64
+	Cookies        []*http.Cookie
+	RefreshToken   string
+	TimeStamp      int64
+	PendingConfirm string `json:",omitempty"`
 }
 
 type AISummarize struct {
-	loggingIn    atomic.Bool
-	loginMu      sync.RWMutex
-	Enabled      bool
-	GroupForward bool
-	LoginInfo    *BiliLogin
-	loginMsg     string
+	loggingIn        atomic.Bool
+	loginMu          sync.RWMutex
+	lastLoginCheck   time.Time
+	Enabled          bool
+	GroupForward     bool
+	LoginInfo        *BiliLogin
+	checkLogin       chan struct{}
+	lastInvalidCheck time.Time
+	loginNotified    bool
 }
 
 type VideoData struct {
@@ -77,6 +82,7 @@ func registerBili() error {
 		Enabled:      base.Config.Plugins.Bili.AiSummarize.Enable,
 		GroupForward: base.Config.Plugins.Bili.AiSummarize.GroupForward,
 		LoginInfo:    &login,
+		checkLogin:   make(chan struct{}, 1),
 	}
 	bili := Bili{
 		AiSummarize: &aiSummarize,
@@ -89,12 +95,6 @@ func registerBili() error {
 
 	bili.AiSummarize.LoadLoginInfo()
 	return essentials.Register(plugin)
-}
-
-func (b *Bili) Run(send bot.Session) {
-	if base.Config.Admin > 0 && b.AiSummarize.loginMsg != "" {
-		send.Send(&bot.Message{Scene: bot.Friend, UserID: base.Config.Admin}, bot.Text(b.AiSummarize.loginMsg))
-	}
 }
 
 // Milky keeps mini-app cards outside PlainText. Read only the destination
@@ -314,7 +314,7 @@ func (b *Bili) getLiveDataFromAPI(ctx context.Context, roomID, apiBase string) *
 
 func (a *AISummarize) Login(messageStruct *bot.Message, send bot.Session) {
 	if !a.loggingIn.CompareAndSwap(false, true) {
-		send.Reply(messageStruct, bot.Text("正在等待扫码登录，请勿重复发起"))
+		send.Reply(messageStruct, bot.Text("正在登录或更新 B 站凭据，请稍后再试"))
 		return
 	}
 	defer a.loggingIn.Store(false)
@@ -366,10 +366,12 @@ func (a *AISummarize) Login(messageStruct *bot.Message, send bot.Session) {
 			if len(resp.Cookies()) == 0 {
 				return
 			}
-			a.loginMu.Lock()
-			a.LoginInfo = &BiliLogin{Cookies: resp.Cookies(), RefreshToken: status.Data.RefreshToken, TimeStamp: status.Data.Timestamp}
-			a.loginMu.Unlock()
-			a.SaveLoginInfo()
+			next := &BiliLogin{Cookies: resp.Cookies(), RefreshToken: status.Data.RefreshToken, TimeStamp: status.Data.Timestamp}
+			if err := a.storeLogin(next); err != nil {
+				log.Printf("Bili save login: %v", err)
+				send.Send(messageStruct, bot.Text("无法保存 B 站登录信息，请检查文件权限后重试"))
+				return
+			}
 			send.Send(messageStruct, bot.Text("登录成功"))
 			return
 		case 86038:
@@ -379,22 +381,25 @@ func (a *AISummarize) Login(messageStruct *bot.Message, send bot.Session) {
 	}
 }
 
-func (a *AISummarize) SaveLoginInfo() {
-	if a.LoginInfo == nil {
-		log.Println("Bili Login Info is nil, cannot save cookies")
-		return
+// Only the active QR login or refresh may publish a new immutable snapshot.
+func (a *AISummarize) storeLogin(next *BiliLogin) error {
+	if next.cookie("SESSDATA") == "" {
+		return errors.New("missing Bilibili session")
 	}
-
-	data, err := json.Marshal(a.LoginInfo)
+	data, err := json.Marshal(next)
 	if err != nil {
-		log.Printf("Bili Save Login Info Error: %s", err)
-		return
+		return err
 	}
-
-	err = saveBiliLoginInfo("bili_info.dat", data)
-	if err != nil {
-		log.Printf("Bili Save Login Info Error: %s", err)
+	if err := saveBiliLoginInfo("bili_info.dat", data); err != nil {
+		return err
 	}
+	a.loginMu.Lock()
+	a.LoginInfo = next
+	a.lastLoginCheck = time.Time{}
+	a.lastInvalidCheck = time.Time{}
+	a.loginNotified = false
+	a.loginMu.Unlock()
+	return nil
 }
 
 func saveBiliLoginInfo(path string, data []byte) error {
@@ -404,6 +409,10 @@ func saveBiliLoginInfo(path string, data []byte) error {
 	}
 	defer os.Remove(file.Name())
 	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
 		file.Close()
 		return err
 	}
@@ -420,20 +429,17 @@ func (a *AISummarize) LoadLoginInfo() {
 	}
 	data, err := os.ReadFile("bili_info.dat")
 	if err != nil {
-		a.loginMsg = "未找到 B 站登录信息，请先登录"
+		if !os.IsNotExist(err) {
+			log.Printf("Bili read login: %v", err)
+		}
 		return
 	}
-
-	err = json.Unmarshal(data, a.LoginInfo)
-	if err != nil {
-		a.loginMsg = "Bili Login Info Unmarshal Error: " + err.Error()
+	var login BiliLogin
+	if json.Unmarshal(data, &login) != nil || login.cookie("SESSDATA") == "" {
+		log.Print("Bili: invalid or incomplete login file")
 		return
 	}
-
-	if len(a.LoginInfo.Cookies) == 0 {
-		a.loginMsg = "Bili Login Info Cookies is nil or empty, please login manually"
-		return
-	}
+	a.LoginInfo = &login
 }
 
 func (a *AISummarize) Summarize(ctx context.Context, videoData *VideoData, sumOnly bool) (string, []string) {
@@ -455,6 +461,9 @@ func (a *AISummarize) Summarize(ctx context.Context, videoData *VideoData, sumOn
 	result, err := a.requireSummarize(ctx, api+params.Encode())
 	if err != nil {
 		log.Printf("Bili summary: %v", err)
+		if errors.Is(err, errBiliSummaryTimeout) {
+			return "", nil
+		}
 		return "获取视频 AI 总结失败", nil
 	}
 	dataCode := result.Code
@@ -513,7 +522,26 @@ type biliConclusion struct {
 	} `json:"model_result"`
 }
 
-func (a *AISummarize) requireSummarize(ctx context.Context, url string) (*biliConclusion, error) {
+var errBiliSummaryTimeout = errors.New("B 站总结服务调用超时")
+
+func (a *AISummarize) requireSummarize(ctx context.Context, endpoint string) (*biliConclusion, error) {
+	result, err := a.requestSummary(ctx, endpoint, false)
+	if !errors.Is(err, errBiliSummaryTimeout) {
+		return result, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Second):
+		result, err = a.requestSummary(ctx, endpoint, true)
+		if err != nil && !errors.Is(err, errBiliSummaryTimeout) {
+			return nil, fmt.Errorf("%w，重试失败: %w", errBiliSummaryTimeout, err)
+		}
+		return result, err
+	}
+}
+
+func (a *AISummarize) requestSummary(ctx context.Context, url string, retry bool) (*biliConclusion, error) {
 	newUrlStr, err := signAndGenerateURL(ctx, url)
 	if err != nil {
 		log.Printf("Error: %s", err)
@@ -524,7 +552,7 @@ func (a *AISummarize) requireSummarize(ctx context.Context, url string) (*biliCo
 		log.Printf("Error: %s", err)
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", biliUserAgent)
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
@@ -534,12 +562,10 @@ func (a *AISummarize) requireSummarize(ctx context.Context, url string) (*biliCo
 	login := a.LoginInfo
 	a.loginMu.RUnlock()
 	if login != nil {
-		for _, c := range login.Cookies {
-			req.AddCookie(c)
-		}
+		login.addCookies(req)
 	}
 
-	response, err := essentials.HTTPClient.Do(req)
+	response, err := biliSessionClient().Do(req)
 	if err != nil {
 		log.Printf("Request failed: %s", err)
 		return nil, err
@@ -550,9 +576,47 @@ func (a *AISummarize) requireSummarize(ctx context.Context, url string) (*biliCo
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK || data.Code != 0 {
-		return nil, fmt.Errorf("Bilibili summary failed (HTTP %d, code %d)", response.StatusCode, data.Code)
+		reason := ""
+		switch data.Code {
+		case -101:
+			a.requestLoginCheck(login)
+			reason = ": 账号未登录，请管理员私聊 /bili_login"
+		case -504:
+			if !retry {
+				return nil, errBiliSummaryTimeout
+			}
+			return nil, fmt.Errorf("Bilibili summary failed (HTTP %d, code %d): %w%s", response.StatusCode, data.Code, errBiliSummaryTimeout, a.checkSummaryLogin(ctx, login))
+		}
+		return nil, fmt.Errorf("Bilibili summary failed (HTTP %d, code %d)%s", response.StatusCode, data.Code, reason)
 	}
 	return &data.Data, nil
+}
+
+// The WBI key lookup is anonymous. Check the session used for the failed
+// summary separately, at most once per ten minutes during an outage.
+func (a *AISummarize) checkSummaryLogin(ctx context.Context, login *BiliLogin) string {
+	if login.cookie("SESSDATA") == "" {
+		return "，缺少 SESSDATA，请管理员私聊 /bili_login"
+	}
+	a.loginMu.Lock()
+	if a.LoginInfo != login || time.Since(a.lastLoginCheck) < 10*time.Minute {
+		a.loginMu.Unlock()
+		return ""
+	}
+	a.lastLoginCheck = time.Now()
+	a.loginMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err := verifyBiliSession(ctx, login)
+	switch {
+	case err == nil:
+		return "，登录状态正常"
+	case errors.Is(err, errBiliLoggedOut):
+		return "，账号未登录，请管理员私聊 /bili_login"
+	default:
+		return "，暂时无法确认登录状态"
+	}
 }
 
 func (*AISummarize) timestampToString(timestamp int64) string {

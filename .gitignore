@@ -36,6 +36,8 @@ MacArthurGo
 log/
 *.log
 *.db
+bili_info.dat
+.bili_info-*
 img_cache/*
 data/jm/
 data/group_summary/
