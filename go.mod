@@ -11,7 +11,7 @@ require (
 	github.com/pdfcpu/pdfcpu v0.16.4
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/serpapi/serpapi-golang v1.5.0
-	github.com/tidwall/pretty v1.3.2
+	github.com/tidwall/pretty v1.4.0
 	github.com/vinta/pangu v3.0.0+incompatible
 	github.com/wcharczuk/go-chart/v2 v2.1.2
 	golang.org/x/image v0.49.0
