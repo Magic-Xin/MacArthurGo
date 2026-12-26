@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type Github struct {
@@ -123,6 +124,7 @@ func (c *Github) RequireConversation(ctx context.Context, conversation []TextMes
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 
+	started := time.Now()
 	resp, err := essentials.HTTPClient.Do(req)
 	if err != nil {
 		res = append(res, fmt.Sprintf("Do error: %v", err))
@@ -145,6 +147,7 @@ func (c *Github) RequireConversation(ctx context.Context, conversation []TextMes
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
 		return []string{"GitHub Models 响应无效或过大。"}
 	}
+	elapsed := time.Since(started)
 	if len(result.Choices) == 0 {
 		res = append(res, "No choices found")
 		res = append(res, "抵达 Rate Limit, 请稍后再试或更换模型")
@@ -159,7 +162,7 @@ func (c *Github) RequireConversation(ctx context.Context, conversation []TextMes
 		return res
 	}
 
-	res = append(res, fmt.Sprintf("%s response:", model))
+	res = append(res, ThinkingTime(elapsed)+"\n"+model+" response:")
 	thinking, content := splitThinkContent(message.Content)
 	if thinking != "" {
 		res = append(res, thinking)

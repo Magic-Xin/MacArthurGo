@@ -232,7 +232,7 @@ func LoadConfig(configPath string) error {
 		grok.Args = []string{"/gr"}
 	}
 	if grok.ReasoningEffort == "" {
-		grok.ReasoningEffort = "high"
+		grok.ReasoningEffort = "medium"
 	}
 	if err := loaded.Validate(); err != nil {
 		return fmt.Errorf("validate config %q: %w", configPath, err)

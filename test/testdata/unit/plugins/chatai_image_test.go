@@ -124,8 +124,19 @@ func TestImageFollowup(t *testing.T) {
 			} else {
 				want := []string{question, "[gemini-4-helium] [high] answer:\nanswer1", followup, "[gemini-4-neon] [xhigh] answer:\nanswer2"}
 				for i, node := range nodes[1:] {
-					if node.ID != []int64{200, 900, 201, 900}[i] || len(node.Segments) != 1 || node.Segments[0].Data.Text != want[i] {
+					if node.ID != []int64{200, 900, 201, 900}[i] || len(node.Segments) != 1 {
 						t.Errorf("forward %d: unexpected node %d: %+v", n, i+1, node)
+						continue
+					}
+					text := node.Segments[0].Data.Text
+					if i%2 == 1 {
+						if !elapsedPrefix.MatchString(text) {
+							t.Errorf("forward %d: missing API time in %q", n, text)
+						}
+						text = elapsedPrefix.ReplaceAllString(text, "")
+					}
+					if text != want[i] {
+						t.Errorf("forward %d: got %q, want %q", n, text, want[i])
 					}
 				}
 			}

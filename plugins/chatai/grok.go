@@ -126,6 +126,7 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 		Timeout:       3 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	started := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -145,6 +146,7 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
 		return nil, err
 	}
+	elapsed := time.Since(started)
 	if result.Status != "" && result.Status != "completed" {
 		return nil, errors.New("incomplete Grok response")
 	}
@@ -176,8 +178,9 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 	if text == "" && len(images) == 0 {
 		return nil, errors.New("missing Grok answer")
 	}
-	if text == "" {
-		return images, nil
+	header := fmt.Sprintf("%s\n[%s] [%s] answer:", ThinkingTime(elapsed), GrokModel, effort)
+	if text != "" {
+		header += "\n" + text
 	}
-	return append([]string{fmt.Sprintf("[%s] [%s] answer:\n%s", GrokModel, effort, text)}, images...), nil
+	return append([]string{header}, images...), nil
 }

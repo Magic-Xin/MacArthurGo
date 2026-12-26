@@ -3,6 +3,7 @@ package plugins
 import (
 	"MacArthurGo/base"
 	"MacArthurGo/internal/bot"
+	"MacArthurGo/plugins/chatai"
 	"MacArthurGo/plugins/essentials"
 	"context"
 	"database/sql"
@@ -50,8 +51,9 @@ type summaryMessage struct {
 }
 
 type summaryResult struct {
-	Summary string
-	Roast   string
+	APIElapsed time.Duration
+	Summary    string
+	Roast      string
 }
 
 type summaryFunc func(context.Context, []summaryMessage) (summaryResult, error)
@@ -556,7 +558,7 @@ func (g *GroupSummary) runSummaryJob(job *summaryJob) {
 	}
 	start := formatGroupSummaryTime(job.lines[0].Time)
 	end := formatGroupSummaryTime(job.lines[len(job.lines)-1].Time)
-	header := fmt.Sprintf("本次总结消息时间段为 %s - %s，共 %d 条消息（北京时间 UTC+8）", start, end, len(job.lines))
+	header := chatai.ThinkingTime(result.APIElapsed) + "\n" + fmt.Sprintf("本次总结消息时间段为 %s - %s，共 %d 条消息（北京时间 UTC+8）", start, end, len(job.lines))
 	botID, botName := essentials.Info.ForwardSender(job.selfID)
 	var nodes []bot.Node
 	for _, text := range []string{header, simplifySummaryMarkdown(result.Summary), "AI 锐评：" + trimRoastSentences(result.Roast)} {
@@ -595,10 +597,14 @@ func summarizeGroupWithGemini(ctx context.Context, apiKey, model string, lines [
 	if err != nil {
 		return summaryResult{}, err
 	}
+	var elapsed time.Duration
 	ask := func(prompt string) (string, error) {
 		callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		response, err := client.Models.GenerateContent(callCtx, model, []*genai.Content{{Parts: []*genai.Part{{Text: prompt}}}}, nil)
+		contents := []*genai.Content{{Parts: []*genai.Part{{Text: prompt}}}}
+		started := time.Now()
+		response, err := client.Models.GenerateContent(callCtx, model, contents, nil)
+		elapsed += time.Since(started)
 		if err != nil {
 			return "", err
 		}
@@ -642,7 +648,7 @@ func summarizeGroupWithGemini(ctx context.Context, apiKey, model string, lines [
 	if err != nil {
 		return summaryResult{}, err
 	}
-	return summaryResult{Summary: partials[0], Roast: trimRoastSentences(roast)}, nil
+	return summaryResult{APIElapsed: elapsed, Summary: partials[0], Roast: trimRoastSentences(roast)}, nil
 }
 
 func formatGroupTranscript(lines []summaryMessage) string {

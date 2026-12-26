@@ -15,12 +15,26 @@ import (
 	"google.golang.org/genai"
 )
 
+func withoutTiming(t *testing.T, text string) string {
+	t.Helper()
+	if !timingHeading.MatchString(text) {
+		t.Fatalf("missing API time: %q", text)
+	}
+	return timingHeading.ReplaceAllString(text, "")
+}
+
 func TestConversationCleansOnlyAssistantHeadings(t *testing.T) {
 	const heading = "[gemini-4-helium] [medium] answer:\n"
 	for _, test := range []struct {
 		name, text, want string
 		role             Role
 	}{
+		{"timed Gemini", "(已深度思考 12.3 秒)\n" + heading + "正文", "正文", RoleAssistant},
+		{"timed Grok", "(已深度思考 0.0 秒)\r\n[grok-4.7-latest] [medium] answer:\n正文", "正文", RoleAssistant},
+		{"timed Qwen", "(已深度思考 10.2 秒)\nqwen-plus: 正文", "正文", RoleAssistant},
+		{"timed GitHub", "(已深度思考 1.0 秒)\ngpt-4o response:", "", RoleAssistant},
+		{"user timing", "(已深度思考 1.2 秒)\n" + heading + "正文", "(已深度思考 1.2 秒)\n" + heading + "正文", RoleUser},
+		{"timing in body", heading + "举例\n(已深度思考 1.2 秒)\n正文", "举例\n(已深度思考 1.2 秒)\n正文", RoleAssistant},
 		{"assistant heading", heading + "正文", "正文", RoleAssistant},
 		{"Grok heading", "[grok-4.7-latest] [xhigh] answer:\n正文", "正文", RoleAssistant},
 		{"user literal heading", heading + "这是我的问题", heading + "这是我的问题", RoleUser},
@@ -58,7 +72,7 @@ func TestTextProvidersSerializeConversationRoles(t *testing.T) {
 	t.Cleanup(func() { essentials.HTTPClient = previous })
 	turns := Conversation([]Turn{
 		{Role: RoleUser, Content: []bot.Segment{bot.Text("previous question")}},
-		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-helium] [medium] answer:\nprevious answer")}},
+		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("(已深度思考 12.3 秒)\n[gemini-4-helium] [medium] answer:\nprevious answer")}},
 	}, []bot.Segment{bot.Reply(42), bot.Text("current question")})
 	want := []TextMessage{{RoleUser, "previous question"}, {RoleAssistant, "previous answer"}, {RoleUser, "current question"}}
 	for _, provider := range []string{"ChatGPT", "Qwen", "Github"} {
@@ -96,7 +110,7 @@ func TestTextProvidersSerializeConversationRoles(t *testing.T) {
 			case "Github":
 				responses = (&Github{}).RequireConversation(t.Context(), messages, "gpt-4o")
 			}
-			if calls != 1 || len(responses) == 0 {
+			if calls != 1 || len(responses) == 0 || !timingHeading.MatchString(responses[0]) {
 				t.Fatalf("calls=%d responses=%#v", calls, responses)
 			}
 		})
@@ -155,14 +169,14 @@ func TestGeminiSerializesUserModelUserConversation(t *testing.T) {
 	g := &Gemini{ApiKey: "test", httpOptions: genai.HTTPOptions{BaseURL: server.URL}}
 	history := []Turn{
 		{Role: RoleUser, Content: []bot.Segment{bot.Text("high previous question")}},
-		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("[gemini-4-helium] [medium] answer:\nprevious answer")}},
+		{Role: RoleAssistant, Content: []bot.Segment{bot.Text("(已深度思考 12.3 秒)\n[gemini-4-helium] [medium] answer:\nprevious answer")}},
 	}
 	history[1].Content = append(history[1].Content, bot.Image(server.URL+"/image"))
 	responses, err := g.RequireConversation(t.Context(), []bot.Segment{bot.Reply(42), bot.Text("low current question")}, history, GeminiFlashModel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(responses) != 1 || responses[0] != "[gemini-4-helium] [low] answer:\nreply" {
+	if len(responses) != 1 || withoutTiming(t, responses[0]) != "[gemini-4-helium] [low] answer:\nreply" {
 		t.Fatalf("response=%#v", responses)
 	}
 }

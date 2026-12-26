@@ -142,7 +142,7 @@ func TestGeminiRequestsAndAnswerOnlyResponse(t *testing.T) {
 			want := []string{
 				prefix + " answer:\nFirst answer",
 			}
-			if !reflect.DeepEqual(responses, want) || calls.Load() != 1 {
+			if len(responses) != 1 || withoutTiming(t, responses[0]) != want[0] || calls.Load() != 1 {
 				t.Fatalf("responses = %#v, want %#v; API calls = %d", responses, want, calls.Load())
 			}
 		})

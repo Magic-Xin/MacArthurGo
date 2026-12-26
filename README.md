@@ -97,6 +97,8 @@ After permission and rate checks, ChatAI adds 👀 to the incoming group questio
 
 ChatAI checks permissions and quotas in arrival order. Up to six questions can run concurrently across all providers, groups and private chats, including multiple questions from the same group. Answers are sent as they finish. When all six slots are busy, the bot asks the caller to retry without consuming RPM or adding a reaction.
 
+AI replies start with a line such as `(已深度思考 12.3 秒)`. This measures elapsed API call time, including network latency and response delivery. It excludes queueing, quoted message lookups, input image downloads and sending the answer. Group summaries add up the time spent on each model call. Follow-up forwards keep the original timing and model headings, while model requests omit both from assistant turns.
+
 ### ChatAI rate limits
 
 Set `plugins.chatAI.userRPM` and `plugins.chatAI.groupRPM` to positive integers and restart the bot. Missing or zero values default independently to 1 request per minute per user and 3 per group. All models share these limits. Each user's quota spans private chats and groups. A group request needs both quotas to be available. Each quota starts full and recovers one request every `60 / RPM` seconds.
@@ -131,11 +133,11 @@ Enable ChatAI and add the following object under `plugins.chatAI.grok`. Supply a
   "enable": true,
   "args": ["/gr"],
   "apiKey": "",
-  "reasoningEffort": "high"
+  "reasoningEffort": "medium"
 }
 ```
 
-The bot uses `grok-4.7-latest` through the [Grok Responses API](https://docs.grok.com/developers/model-capabilities/text/reasoning). `/gr question` uses the configured default. Add `low`, `medium`, `high` or `xhigh` as a separate word to override it for a single turn, for example `/gr xhigh question`. ChatAI access lists, rate limits, quoted images and merged-forward history apply. The bot sends `store: false` and uses its local conversation history.
+The bot uses `grok-4.7-latest` through the [Grok Responses API](https://docs.grok.com/developers/model-capabilities/text/reasoning). `/gr question` defaults to `medium` unless configured otherwise. Add `low`, `medium`, `high` or `xhigh` as a separate word to override it for a single turn, for example `/gr xhigh question`. ChatAI access lists, rate limits, quoted images and merged-forward history apply. The bot sends `store: false` and uses its local conversation history.
 
 Grok can choose [Web Search](https://docs.grok.com/developers/tools/web-search), [X Search](https://docs.grok.com/developers/tools/x-search), [Code Execution](https://docs.grok.com/developers/tools/code-execution) and [Image Generation](https://docs.grok.com/developers/tools/image-generation) as needed. These tools run on Grok's servers and may incur [additional charges](https://docs.grok.com/developers/pricing). Generated images are sent as chat images and excluded from local history.
 

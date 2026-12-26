@@ -126,7 +126,7 @@ func newTestGroupSummary(t *testing.T, dir string, clock *atomic.Int64, captured
 	t.Helper()
 	plugin, err := newGroupSummary(dir, "model", "key", func(_ context.Context, lines []summaryMessage) (summaryResult, error) {
 		captured <- lines
-		return summaryResult{Summary: "**话题：测试**", Roast: "**大家**讨论得很认真。转头又跑题了！"}, nil
+		return summaryResult{APIElapsed: 12340 * time.Millisecond, Summary: "**话题：测试**", Roast: "**大家**讨论得很认真。转头又跑题了！"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestGroupSummaryTimeWindowAndRoast(t *testing.T) {
 		t.Errorf("header type = %q", contents[0].Type)
 	}
 	header := contents[0].Text
-	if !strings.Contains(header, "2026-09-23 19:00 - 2026-09-23 19:59") || !strings.Contains(header, "共 2 条消息（北京时间 UTC+8）") {
+	if !strings.HasPrefix(header, "(已深度思考 12.3 秒)\n") || !strings.Contains(header, "2026-09-23 19:00 - 2026-09-23 19:59") || !strings.Contains(header, "共 2 条消息（北京时间 UTC+8）") {
 		t.Errorf("header = %q", header)
 	}
 	if contents[1].Type != "text" || contents[1].Text != "*话题：测试*" {

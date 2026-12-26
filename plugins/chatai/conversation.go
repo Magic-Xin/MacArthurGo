@@ -2,8 +2,10 @@ package chatai
 
 import (
 	"MacArthurGo/internal/bot"
+	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type Role string
@@ -25,6 +27,12 @@ type TextMessage struct {
 	Content string `json:"content"`
 }
 
+// ThinkingTime reports the API round trip, including network and provider latency.
+func ThinkingTime(elapsed time.Duration) string {
+	return fmt.Sprintf("(已深度思考 %.1f 秒)", elapsed.Seconds())
+}
+
+var timingHeading = regexp.MustCompile(`^\s*\(已深度思考 [0-9]+\.[0-9] 秒\)(?:\r?\n|$)`)
 var answerHeading = regexp.MustCompile(`(?i)^\s*\[(?:gemini|grok)-[^\]\r\n]+\]\s*\[(?:minimal|low|mid|medium|high|xhigh)\]\s*answer:\s*`)
 var legacyAnswerHeading = regexp.MustCompile(`(?i)^\s*(?:gemini-[\w./:-]+|gpt-[\w./:-]+|chatgpt-[\w./:-]+|o[134](?:-[\w./:-]+)?|qwen[\w./:-]*|qwq[\w./:-]*|deepseek[\w./:-]*|meta-llama[\w./:-]*|phi[\w./:-]*)\s*(?:response:|:\s)\s*`)
 
@@ -62,6 +70,7 @@ func PrepareTurn(turn Turn) Turn {
 		if segment.Type == "text" {
 			text := segment.Text
 			if leading && result.Role == RoleAssistant {
+				text = timingHeading.ReplaceAllString(text, "")
 				cleaned := answerHeading.ReplaceAllString(text, "")
 				if cleaned == text {
 					cleaned = legacyAnswerHeading.ReplaceAllString(text, "")

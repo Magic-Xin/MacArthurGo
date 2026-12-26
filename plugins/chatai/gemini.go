@@ -9,6 +9,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"time"
 
 	"google.golang.org/genai"
 )
@@ -113,13 +114,17 @@ func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.
 		config.ResponseModalities = []string{"TEXT", "IMAGE"}
 	}
 
+	started := time.Now()
 	resp, err := client.Models.GenerateContent(ctx, modelName, contents, config)
+	elapsed := time.Since(started)
 	if err != nil {
 		log.Printf("Gemini generate error: %v", err)
 		return geminiErrorResponse(modelName, thinkingLevel, fmt.Sprintf("Gemini generate error: %v", err)), err
 	}
 
-	return formatGeminiResponse(resp, modelName, thinkingLevel), nil
+	responses := formatGeminiResponse(resp, modelName, thinkingLevel)
+	responses[0] = ThinkingTime(elapsed) + "\n" + responses[0]
+	return responses, nil
 }
 
 func IsGeminiTextModel(modelName string) bool {

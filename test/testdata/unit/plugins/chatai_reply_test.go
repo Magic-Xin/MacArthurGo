@@ -102,7 +102,7 @@ func TestChatAIBotForwardContextAndReplyOrder(t *testing.T) {
 				t.Fatal(api)
 			}
 			nodes := api.last(t)[0].Nodes
-			if len(nodes) != 4 || nodes[0].Name != "user" || nodes[1].Name != "bot" || nodes[2].Segments[0].Text != "继续解释" || nodes[3].Segments[0].Text != "test: 本次回答" {
+			if len(nodes) != 4 || nodes[0].Name != "user" || nodes[1].Name != "bot" || nodes[2].Segments[0].Text != "继续解释" || timedAnswer(t, nodes[3].Segments[0].Text) != "test: 本次回答" {
 				t.Fatal(nodes)
 			}
 			history, err := plugin.restoreConversation(origin, 43, api.session(t))

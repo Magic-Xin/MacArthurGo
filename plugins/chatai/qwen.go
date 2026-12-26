@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 )
 
 type QWen struct {
@@ -46,6 +47,7 @@ func (q *QWen) RequireConversation(ctx context.Context, conversation []TextMessa
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", q.ApiKey))
 	req.Header.Set("Content-Type", "application/json")
+	started := time.Now()
 	resp, err := essentials.HTTPClient.Do(req)
 	if err != nil {
 		log.Printf("QWen response error: %v", err)
@@ -75,8 +77,9 @@ func (q *QWen) RequireConversation(ctx context.Context, conversation []TextMessa
 		res = append(res, fmt.Sprintf("QWen unmarshal error: %v", err))
 		return res
 	}
+	elapsed := time.Since(started)
 	if result.Output.Text != "" {
-		res = append(res, q.Model+": "+result.Output.Text)
+		res = append(res, ThinkingTime(elapsed)+"\n"+q.Model+": "+result.Output.Text)
 		return res
 	}
 	res = append(res, fmt.Sprintf("QWen response error: code=%s message=%s request_id=%s", result.Code, result.Message, result.RequestID))

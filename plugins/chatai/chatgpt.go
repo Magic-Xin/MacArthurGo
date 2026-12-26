@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/sashabaranov/go-openai"
 )
@@ -25,13 +26,10 @@ func (c *ChatGPT) RequireConversation(ctx context.Context, conversation []TextMe
 	for _, message := range conversation {
 		messages = append(messages, openai.ChatCompletionMessage{Role: string(message.Role), Content: message.Content})
 	}
-	resp, err := client.CreateChatCompletion(
-		ctx,
-		openai.ChatCompletionRequest{
-			Model:    c.Model,
-			Messages: messages,
-		},
-	)
+	request := openai.ChatCompletionRequest{Model: c.Model, Messages: messages}
+	started := time.Now()
+	resp, err := client.CreateChatCompletion(ctx, request)
+	elapsed := time.Since(started)
 
 	if err != nil {
 		log.Printf("ChatCompletion error: %v", err)
@@ -43,6 +41,6 @@ func (c *ChatGPT) RequireConversation(ctx context.Context, conversation []TextMe
 		return res
 	}
 
-	res = append(res, c.Model+": "+resp.Choices[0].Message.Content)
+	res = append(res, ThinkingTime(elapsed)+"\n"+c.Model+": "+resp.Choices[0].Message.Content)
 	return res
 }

@@ -144,7 +144,7 @@
         "enable": true,
         "args": ["/gr"],
         "apiKey": "",
-        "reasoningEffort": "high"
+        "reasoningEffort": "medium"
       },
       "github": {
         "enable": true,

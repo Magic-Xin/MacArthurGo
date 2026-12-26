@@ -35,7 +35,7 @@ func TestLoadConfig_Valid(t *testing.T) {
 	if chat := base.Config.Plugins.ChatAI; chat.UserRPM != 1 || chat.GroupRPM != 3 {
 		t.Fatalf("unexpected default RPM: user=%d group=%d", chat.UserRPM, chat.GroupRPM)
 	}
-	if grok := base.Config.Plugins.ChatAI.Grok; grok.Enable || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "high" {
+	if grok := base.Config.Plugins.ChatAI.Grok; grok.Enable || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "medium" {
 		t.Fatal("unexpected Grok defaults for existing configurations")
 	}
 	if base.Config.StartTime == 0 {
@@ -200,7 +200,7 @@ func TestDefaultV2Configuration(t *testing.T) {
 	if !strings.HasPrefix(base.Config.Address, "http://") {
 		t.Fatal("unexpected V2 default endpoint")
 	}
-	if grok := base.Config.Plugins.ChatAI.Grok; !grok.Enable || grok.APIKey != "" || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "high" {
+	if grok := base.Config.Plugins.ChatAI.Grok; !grok.Enable || grok.APIKey != "" || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "medium" {
 		t.Fatal("unexpected default Grok configuration")
 	}
 	for _, rule := range base.Config.Plugins.Corpus.Rules {
