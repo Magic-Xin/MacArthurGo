@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/genai"
 )
 
 type summaryCall struct {
@@ -174,6 +176,30 @@ func TestParseSummarySelection(t *testing.T) {
 	}
 	if _, err := parseSummarySelection(nil); err == nil {
 		t.Fatal("bare /sum should show usage")
+	}
+}
+
+func TestGroupSummaryHighDemand(t *testing.T) {
+	previous := base.Config
+	base.Config = &base.Configuration{Admin: 1}
+	t.Cleanup(func() { base.Config = previous })
+	plugin, err := newGroupSummary(t.TempDir(), "model", "key", func(context.Context, []summaryMessage) (summaryResult, error) {
+		return summaryResult{}, genai.APIError{Code: 503, Message: "This model is currently experiencing high demand.", Status: "UNAVAILABLE"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := make(chan summaryCall, 4)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send}}
+	plugin.Start(session)
+	defer plugin.Stop()
+	plugin.ReceiveMessage(summaryCommand(100, 1, "enable"), session)
+	summaryAction(t, send)
+	plugin.ReceiveMessage(summaryCommand(100, 1, "1h"), session)
+	expectSummaryStarted(t, send)
+	replyHistory(t, summaryAction(t, send), []bot.Message{historyMessage(100, 1, time.Now().Unix()-60, "测试话题")})
+	if got := summaryReplyText(summaryAction(t, send)); got != geminiHighDemandMessage {
+		t.Fatalf("unexpected summary failure notice: %q", got)
 	}
 }
 

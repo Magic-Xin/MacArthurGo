@@ -553,7 +553,11 @@ func (g *GroupSummary) runSummaryJob(job *summaryJob) {
 	result.Roast = strings.TrimSpace(result.Roast)
 	if err != nil || result.Summary == "" || result.Roast == "" {
 		log.Printf("Group summary failed or empty: %v", err)
-		send.Send(request, bot.Text("群总结生成失败，请稍后重试"))
+		message := "群总结生成失败，请稍后重试"
+		if geminiHighDemand(err) {
+			message = geminiHighDemandMessage
+		}
+		send.Send(request, bot.Text(message))
 		return
 	}
 	start := formatGroupSummaryTime(job.lines[0].Time)

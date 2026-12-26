@@ -14,7 +14,15 @@ import (
 	"time"
 
 	"github.com/vinta/pangu"
+	"google.golang.org/genai"
 )
+
+const geminiHighDemandMessage = "当前模型由于高负载暂时不可用，请稍后再试或更换模型。"
+
+func geminiHighDemand(err error) bool {
+	var apiErr genai.APIError
+	return errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.Message), "this model is currently experiencing high demand")
+}
 
 type ChatAI struct {
 	historyTTL   time.Duration
@@ -304,6 +312,11 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 	}
 
 	if send.Ctx.Err() != nil {
+		return
+	}
+	// Service notices must not become assistant turns in forwarded history.
+	if provider == "gemini" && geminiHighDemand(modelErr) {
+		send.Reply(messageStruct, bot.Text(geminiHighDemandMessage))
 		return
 	}
 	if ctx.Err() == context.DeadlineExceeded {

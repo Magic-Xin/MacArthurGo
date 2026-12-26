@@ -21,6 +21,35 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestGeminiHighDemandReply(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}`)
+	}))
+	defer server.Close()
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
+	for _, cmd := range []string{"/gh", "/gn", "/image"} {
+		t.Run(cmd, func(t *testing.T) {
+			plugin := chatTestPlugin(t)
+			plugin.groupForward = true
+			plugin.Gemini = &chatai.Gemini{Enabled: true, ApiKey: "test", ArgsMap: map[string]string{"flash": "/gh", "pro": "/gn", "image": "/image"}}
+			plugin.FullArgs = []string{cmd}
+			m := &bot.Message{SelfID: 900, Scene: bot.Group, GroupID: 100, UserID: 200, Seq: 42, Segments: []bot.Segment{bot.Text(cmd + " hello")}}
+			m.Parse()
+			api := &chatAPI{}
+			plugin.ReceiveMessage(m, api.session(t))
+			parts := api.last(t)
+			if len(api.sent) != 1 || len(parts) != 2 || parts[0].Type != bot.ReplyKind || parts[0].Seq != 42 || parts[1].Text != "当前模型由于高负载暂时不可用，请稍后再试或更换模型。" {
+				t.Fatalf("expected a single quoted notice, got %+v", api.sent)
+			}
+		})
+	}
+	if geminiHighDemand(genai.APIError{Code: 503, Status: "UNAVAILABLE", Message: "Service unavailable"}) {
+		t.Fatal("unrelated 503 treated as high demand")
+	}
+}
+
 func TestImageFollowup(t *testing.T) {
 	plugin := chatTestPlugin(t)
 	plugin.groupForward, plugin.historyTTL = true, time.Hour
