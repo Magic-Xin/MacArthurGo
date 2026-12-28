@@ -428,7 +428,8 @@ func (s *Service) download(ctx context.Context, album *jmapi.AlbumDetail, photoI
 	if sequence > 0 {
 		fileStem += fmt.Sprintf("-chapter-%d", sequence)
 	}
-	pdfPath := filepath.Join(workDir, fileStem+".pdf")
+	uploadName := fileStem + ".pdf"
+	pdfPath := filepath.Join(workDir, uploadName)
 	if err := buildEncryptedPDF(ctx, imagePaths, pdfPath, password); err != nil {
 		return nil, err
 	}
@@ -436,7 +437,6 @@ func (s *Service) download(ctx context.Context, album *jmapi.AlbumDetail, photoI
 		return nil, fmt.Errorf("remove downloaded images: %w", err)
 	}
 
-	uploadName := safeUploadName(fileStem + "-" + fallback(album.Name, "untitled") + ".pdf")
 	keepWorkDir = true
 	return &DownloadResult{
 		AlbumID:    album.ID,
@@ -652,24 +652,6 @@ func truncateRunes(value string, maxRunes int) string {
 	}
 	runes := []rune(value)
 	return string(runes[:maxRunes]) + "…"
-}
-
-func safeUploadName(name string) string {
-	name = strings.TrimSpace(name)
-	name = strings.NewReplacer(
-		"\\", "_", "/", "_", ":", "_", "*", "_", "?", "_",
-		"\"", "_", "<", "_", ">", "_", "|", "_",
-	).Replace(name)
-	name = strings.TrimRight(name, ". ")
-	if name == "" {
-		return "JM.pdf"
-	}
-	extension := filepath.Ext(name)
-	base := strings.TrimSuffix(name, extension)
-	if extension == "" {
-		extension = ".pdf"
-	}
-	return truncateRunes(base, 115) + extension
 }
 
 func randomOwnerPassword() (string, error) {

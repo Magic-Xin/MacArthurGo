@@ -89,11 +89,39 @@ func TestJMDownloadRetriesEmptyChapterMetadata(t *testing.T) {
 	if result.PageCount != 2 {
 		t.Fatalf("downloaded %d pages, want 2", result.PageCount)
 	}
+	if result.UploadName != "JM1496089-chapter-1.pdf" {
+		t.Fatalf("upload name = %q, want %q", result.UploadName, "JM1496089-chapter-1.pdf")
+	}
 	if stat, err := os.Stat(result.Path); err != nil || stat.Size() == 0 {
 		t.Fatalf("encrypted PDF not produced: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(result.WorkDir, "images")); !os.IsNotExist(err) {
 		t.Fatalf("image work directory not cleaned: %v", err)
+	}
+}
+
+func TestJMDownloadAlbumUsesIDAsUploadName(t *testing.T) {
+	mockJMTransport(t, func(*http.Request) string {
+		return `{"code":200,"data":{"id":"1501700","series_id":"0","name":"long chapter","images":["00001.jpg"]}}`
+	})
+	baseTransport := http.DefaultTransport
+	http.DefaultTransport = jmTestTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == "/album" {
+			body := `{"code":200,"data":{"id":"1501700","name":"超长标题测试 #测试 [漢化] 酔於精靈 2 #低氣壓系巨乳精靈老師那讓人沉醉的甜蜜獎勵性愛 [DL版]","episode_list":[{"id":"1501700"}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+		}
+		return baseTransport.RoundTrip(request)
+	})
+	service, err := NewService(Options{DataDir: t.TempDir(), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.DownloadAlbum(context.Background(), "1501700", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.UploadName != "JM1501700.pdf" {
+		t.Fatalf("upload name = %q, want %q", result.UploadName, "JM1501700.pdf")
 	}
 }
 
