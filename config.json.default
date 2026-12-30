@@ -108,7 +108,7 @@
       }
     },
     "groupSummary": {
-      "model": "gemini-3.8-flash",
+      "modelArg": "/gh",
       "dataDir": "data/group_summary"
     },
     "chatAI": {

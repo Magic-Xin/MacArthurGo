@@ -25,8 +25,9 @@ var Config = &Configuration{}
 const defaultSoutuBotSimilarityThreshold = 45.0
 
 const (
-	DefaultChatUserRPM  = 1
-	DefaultChatGroupRPM = 3
+	DefaultChatUserRPM     = 1
+	DefaultChatGroupRPM    = 3
+	DefaultGroupSummaryDir = "data/group_summary"
 )
 
 type SignServerConfig struct {
@@ -143,8 +144,8 @@ type Configuration struct {
 			} `json:"chart"`
 		} `json:"statics"`
 		GroupSummary struct {
-			Model   string `json:"model"`
-			DataDir string `json:"dataDir"`
+			ModelArg string `json:"modelArg"`
+			DataDir  string `json:"dataDir"`
 		} `json:"groupSummary"`
 		ChatAI struct {
 			HistoryHours   int                       `json:"historyHours"`
@@ -252,6 +253,11 @@ func LoadConfig(configPath string) error {
 	}
 	if gemini.ReasoningEffort.Pro == "" {
 		gemini.ReasoningEffort.Pro = "medium"
+		persist = true
+	}
+	groupSummary := &loaded.Plugins.GroupSummary
+	if strings.TrimSpace(groupSummary.DataDir) == "" {
+		groupSummary.DataDir = DefaultGroupSummaryDir
 		persist = true
 	}
 	if err := loaded.Validate(); err != nil {

@@ -298,22 +298,11 @@ func (c *ChatAI) answerMessage(messageStruct *bot.Message, quoted *chatQuote, se
 		}
 		res, modelErr = c.Grok.RequireConversation(ctx, turns, effort)
 	case "github":
-		switch key {
-		case "4o":
-			res = c.Github.RequireConversation(ctx, conversation, "gpt-4o")
-		case "o1p":
-			res = c.Github.RequireConversation(ctx, conversation, "o1-preview")
-		case "o3m":
-			res = c.Github.RequireConversation(ctx, conversation, "o3-mini")
-		case "llama":
-			res = c.Github.RequireConversation(ctx, conversation, "Meta-Llama-3.1-405B-Instruct")
-		case "phi4":
-			res = c.Github.RequireConversation(ctx, conversation, "Phi-4")
-		case "r1":
-			res = c.Github.RequireConversation(ctx, conversation, "DeepSeek-R1")
-		default:
+		model, ok := githubModelName(key)
+		if !ok {
 			return
 		}
+		res = c.Github.RequireConversation(ctx, conversation, model)
 	default:
 		return
 	}
@@ -425,6 +414,25 @@ func (c *ChatAI) sendChatResponseWithHistory(message *bot.Message, responses []s
 		return
 	}
 	send.Send(message, segments...)
+}
+
+func githubModelName(key string) (string, bool) {
+	switch key {
+	case "4o":
+		return "gpt-4o", true
+	case "o1p":
+		return "o1-preview", true
+	case "o3m":
+		return "o3-mini", true
+	case "llama":
+		return "Meta-Llama-3.1-405B-Instruct", true
+	case "phi4":
+		return "Phi-4", true
+	case "r1":
+		return "DeepSeek-R1", true
+	default:
+		return "", false
+	}
 }
 
 func formatEffortOptions(levels []string, defaultLevel string) string {

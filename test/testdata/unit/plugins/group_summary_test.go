@@ -3,8 +3,13 @@ package plugins
 import (
 	"MacArthurGo/base"
 	"MacArthurGo/internal/bot"
+	"MacArthurGo/plugins/essentials"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 
 	"os"
 	"path/filepath"
@@ -126,7 +131,7 @@ func replyHistory(t *testing.T, call summaryCall, messages []bot.Message, cursor
 
 func newTestGroupSummary(t *testing.T, dir string, clock *atomic.Int64, captured chan<- []summaryMessage) *GroupSummary {
 	t.Helper()
-	plugin, err := newGroupSummary(dir, "model", "key", func(_ context.Context, lines []summaryMessage) (summaryResult, error) {
+	plugin, err := newGroupSummary(dir, nil, nil, func(_ context.Context, lines []summaryMessage) (summaryResult, error) {
 		captured <- lines
 		return summaryResult{APIElapsed: 12340 * time.Millisecond, Summary: "**话题：测试**", Roast: "**大家**讨论得很认真。转头又跑题了！"}, nil
 	})
@@ -183,7 +188,7 @@ func TestGroupSummaryHighDemand(t *testing.T) {
 	previous := base.Config
 	base.Config = &base.Configuration{Admin: 1}
 	t.Cleanup(func() { base.Config = previous })
-	plugin, err := newGroupSummary(t.TempDir(), "model", "key", func(context.Context, []summaryMessage) (summaryResult, error) {
+	plugin, err := newGroupSummary(t.TempDir(), nil, nil, func(context.Context, []summaryMessage) (summaryResult, error) {
 		return summaryResult{}, genai.APIError{Code: 503, Message: "This model is currently experiencing high demand.", Status: "UNAVAILABLE"}
 	})
 	if err != nil {
@@ -392,7 +397,7 @@ func TestGroupSummaryMigratesOldState(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	plugin, err := newGroupSummary(dir, "model", "key", func(context.Context, []summaryMessage) (summaryResult, error) {
+	plugin, err := newGroupSummary(dir, nil, nil, func(context.Context, []summaryMessage) (summaryResult, error) {
 		return summaryResult{}, nil
 	})
 	if err != nil {
@@ -537,3 +542,190 @@ func TestSummaryCapacityAndTextLimit(t *testing.T) {
 		t.Fatal("whole job has no deadline")
 	}
 }
+
+func testSummaryChatAIConfig() *base.Configuration {
+	cfg := &base.Configuration{Admin: 1}
+	chat := &cfg.Plugins.ChatAI
+	chat.Gemini.Enable = true
+	chat.Gemini.ArgsMap = map[string]string{"flash": "/gh", "pro": "/gn", "image": "/gi"}
+	chat.Gemini.APIKey = "gemini-key"
+	chat.Gemini.ReasoningEffort.Flash = "medium"
+	chat.Gemini.ReasoningEffort.Pro = "high"
+	chat.Grok.Enable = true
+	chat.Grok.Args = []string{"/gr"}
+	chat.Grok.APIKey = "grok-key"
+	chat.Grok.ReasoningEffort = "low"
+	chat.ChatGPT.Enable = true
+	chat.ChatGPT.Args = []string{"/c"}
+	chat.ChatGPT.Model = "gpt-4o-mini"
+	chat.ChatGPT.APIKey = "openai-key"
+	chat.QWen.Enable = true
+	chat.QWen.Args = []string{"/q"}
+	chat.QWen.Model = "qwen-max"
+	chat.QWen.APIKey = "qwen-key"
+	chat.Github.Enable = true
+	chat.Github.ArgsMap = map[string]string{"4o": "/4o", "r1": "/r1"}
+	chat.Github.Token = "gh-token"
+	return cfg
+}
+
+func TestResolveGroupSummaryModel(t *testing.T) {
+	for _, valid := range []string{"/gh", "/gh minimal", "/gn", "/gn xhigh", "/gr", "/gr high", "/c", "/q", "/4o", "/r1"} {
+		t.Run("valid_"+valid, func(t *testing.T) {
+			completer, err := resolveGroupSummaryModel(valid, testSummaryChatAIConfig())
+			if err != nil || completer == nil {
+				t.Fatalf("resolveGroupSummaryModel(%q) = %v, %v", valid, completer != nil, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		arg      string
+		mutate   func(*base.Configuration)
+		wantPart string
+	}{
+		{"empty", "", nil, "empty"},
+		{"unknown command", "/unknown", nil, "unknown"},
+		{"raw model name", "gemini-3.8-flash", nil, "unknown"},
+		{"too many args", "/gh low extra", nil, "too many"},
+		{"gemini image model", "/gi", nil, "image model"},
+		{"gemini pro minimal", "/gn minimal", nil, "unsupported Gemini effort"},
+		{"gemini invalid effort", "/gh bogus", nil, "unsupported Gemini effort"},
+		{"gemini disabled", "/gh", func(c *base.Configuration) { c.Plugins.ChatAI.Gemini.Enable = false }, "disabled"},
+		{"gemini missing key", "/gh", func(c *base.Configuration) { c.Plugins.ChatAI.Gemini.APIKey = "" }, "apiKey is empty"},
+		{"grok invalid effort", "/gr minimal", nil, "unsupported Grok effort"},
+		{"grok disabled", "/gr", func(c *base.Configuration) { c.Plugins.ChatAI.Grok.Enable = false }, "disabled"},
+		{"grok missing key", "/gr", func(c *base.Configuration) { c.Plugins.ChatAI.Grok.APIKey = "" }, "apiKey is empty"},
+		{"chatgpt extra effort", "/c high", nil, "does not accept effort"},
+		{"chatgpt disabled", "/c", func(c *base.Configuration) { c.Plugins.ChatAI.ChatGPT.Enable = false }, "disabled"},
+		{"qwen missing key", "/q", func(c *base.Configuration) { c.Plugins.ChatAI.QWen.APIKey = "" }, "apiKey or model is empty"},
+		{"github missing token", "/4o", func(c *base.Configuration) { c.Plugins.ChatAI.Github.Token = "" }, "token is empty"},
+	} {
+		t.Run("invalid_"+tc.name, func(t *testing.T) {
+			cfg := testSummaryChatAIConfig()
+			if tc.mutate != nil {
+				tc.mutate(cfg)
+			}
+			completer, err := resolveGroupSummaryModel(tc.arg, cfg)
+			if completer != nil || !errors.Is(err, errInvalidSummaryModel) || !strings.Contains(err.Error(), tc.wantPart) {
+				t.Fatalf("resolveGroupSummaryModel(%q) = %v, %v; want %q", tc.arg, completer != nil, err, tc.wantPart)
+			}
+		})
+	}
+}
+
+func TestGroupSummaryModelArgGrokAndFailureHandling(t *testing.T) {
+	previousConfig := base.Config
+	previousTransport := essentials.HTTPClient.Transport
+	t.Cleanup(func() {
+		base.Config = previousConfig
+		essentials.HTTPClient.Transport = previousTransport
+	})
+
+	cfg := testSummaryChatAIConfig()
+	base.Config = cfg
+
+	var callCount atomic.Int32
+	var shouldFail atomic.Bool
+	essentials.HTTPClient.Transport = summaryRoundTripper(func(r *http.Request) (*http.Response, error) {
+		callCount.Add(1)
+		if r.URL.String() != "https://api.grok.com/v1/responses" {
+			t.Errorf("unexpected URL: %s", r.URL.String())
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode grok request: %v", err)
+		}
+		if req["model"] != "grok-4.7-latest" {
+			t.Errorf("grok model = %v", req["model"])
+		}
+		if _, hasTools := req["tools"]; hasTools {
+			t.Errorf("group summary should not enable Grok tools: %v", req["tools"])
+		}
+		reasoning, _ := req["reasoning"].(map[string]any)
+		if reasoning["effort"] != "high" {
+			t.Errorf("grok effort = %v, want high", reasoning["effort"])
+		}
+		if shouldFail.Load() {
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("upstream error")),
+			}, nil
+		}
+		text := "话题总结正文"
+		if callCount.Load() == 2 {
+			text = "这是一条犀利锐评。"
+		}
+		body := `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + text + `"}]}]}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	dir := t.TempDir()
+	completer, modelErr := resolveGroupSummaryModel("/gr high", cfg)
+	if modelErr != nil {
+		t.Fatal(modelErr)
+	}
+	plugin, err := newGroupSummary(dir, completer, modelErr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := make(chan summaryCall, 10)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send}}
+	plugin.Start(session)
+	plugin.ReceiveMessage(summaryCommand(700, 1, "enable"), session)
+	summaryAction(t, send)
+
+	// Successful Grok summary + roast.
+	plugin.ReceiveMessage(summaryCommand(700, 1, "1h"), session)
+	expectSummaryStarted(t, send)
+	replyHistory(t, summaryAction(t, send), []bot.Message{historyMessage(700, 1, time.Now().Unix()-60, "聊聊新版本")})
+	contents := summaryForwardContents(t, summaryAction(t, send))
+	if contents[1].Text != "话题总结正文" || contents[2].Text != "AI 锐评：这是一条犀利锐评。" {
+		t.Fatalf("unexpected Grok summary output: %#v", contents)
+	}
+	waitSummaryIdle(t, plugin, 700)
+
+	// Upstream model failure reports a clear failure notice.
+	shouldFail.Store(true)
+	plugin.ReceiveMessage(summaryCommand(700, 1, "1h"), session)
+	expectSummaryStarted(t, send)
+	replyHistory(t, summaryAction(t, send), []bot.Message{historyMessage(700, 2, time.Now().Unix()-30, "再聊一次")})
+	if got := summaryReplyText(summaryAction(t, send)); got != "群总结生成失败，请稍后重试" {
+		t.Fatalf("unexpected model failure reply: %q", got)
+	}
+	waitSummaryIdle(t, plugin, 700)
+	if err := plugin.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening the same DB with an invalid modelArg rejects both enable (new group)
+	// and manual trigger (already-enabled group) without fetching history.
+	badCompleter, badErr := resolveGroupSummaryModel("/gi", cfg)
+	if !errors.Is(badErr, errInvalidSummaryModel) {
+		t.Fatalf("expected invalid model error for /gi, got %v", badErr)
+	}
+	reopened, err := newGroupSummary(dir, badCompleter, badErr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Stop()
+	reopened.Start(session)
+	reopened.ReceiveMessage(summaryCommand(701, 1, "enable"), session)
+	if got := summaryReplyText(summaryAction(t, send)); got != groupSummaryModelConfigMessage {
+		t.Fatalf("invalid model enable reply = %q", got)
+	}
+	reopened.ReceiveMessage(summaryCommand(700, 1, "1h"), session)
+	if got := summaryReplyText(summaryAction(t, send)); got != groupSummaryModelConfigMessage {
+		t.Fatalf("invalid model trigger reply = %q", got)
+	}
+}
+
+type summaryRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f summaryRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

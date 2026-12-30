@@ -55,6 +55,12 @@ func TestLoadConfig_Valid(t *testing.T) {
 	if grok := persisted.Plugins.ChatAI.Grok.ReasoningEffort; grok != "medium" {
 		t.Fatalf("missing Grok effort default was not written back to config: %q", grok)
 	}
+	if summary := base.Config.Plugins.GroupSummary; summary.DataDir != base.DefaultGroupSummaryDir {
+		t.Fatalf("unexpected default groupSummary.dataDir: %q", summary.DataDir)
+	}
+	if summary := persisted.Plugins.GroupSummary; summary.DataDir != base.DefaultGroupSummaryDir {
+		t.Fatalf("missing groupSummary.dataDir was not written back to config: %q", summary.DataDir)
+	}
 	if base.Config.StartTime == 0 {
 		t.Fatal("Config.StartTime was not initialized")
 	}
@@ -226,6 +232,9 @@ func TestDefaultV2Configuration(t *testing.T) {
 	if gemini := base.Config.Plugins.ChatAI.Gemini.ReasoningEffort; gemini.Flash != "medium" || gemini.Pro != "medium" {
 		t.Fatalf("unexpected default Gemini reasoningEffort: %+v", gemini)
 	}
+	if summary := base.Config.Plugins.GroupSummary; summary.ModelArg != "/gh" || summary.DataDir != base.DefaultGroupSummaryDir {
+		t.Fatalf("unexpected default groupSummary configuration: %+v", summary)
+	}
 	for _, rule := range base.Config.Plugins.Corpus.Rules {
 		if rule.Reply == "" && len(rule.Segments) == 0 {
 			t.Fatal("empty sample corpus rule")
@@ -256,15 +265,21 @@ func TestGeminiEffortConfigPersistence(t *testing.T) {
 	if got := persisted.Plugins.ChatAI.Gemini.ReasoningEffort; got.Flash != "minimal" || got.Pro != "medium" {
 		t.Fatalf("persisted Gemini reasoningEffort = %+v", got)
 	}
+	if persisted.Plugins.GroupSummary.DataDir != base.DefaultGroupSummaryDir {
+		t.Fatalf("persisted groupSummary.dataDir = %q, want %q", persisted.Plugins.GroupSummary.DataDir, base.DefaultGroupSummaryDir)
+	}
 
 	// Complete config is not rewritten on load.
-	const completeContent = `{"address":"http://localhost","plugins":{"chatAI":{"gemini":{"reasoningEffort":{"flash":"low","pro":"xhigh"}},"grok":{"reasoningEffort":"high"}}}}`
+	const completeContent = `{"address":"http://localhost","plugins":{"groupSummary":{"modelArg":"/gr","dataDir":"custom/summary"},"chatAI":{"gemini":{"reasoningEffort":{"flash":"low","pro":"xhigh"}},"grok":{"reasoningEffort":"high"}}}}`
 	completePath := writeTestConfig(t, completeContent)
 	if err := base.LoadConfig(completePath); err != nil {
 		t.Fatal(err)
 	}
 	if got := base.Config.Plugins.ChatAI.Gemini.ReasoningEffort; got.Flash != "low" || got.Pro != "xhigh" {
 		t.Fatalf("complete Gemini reasoningEffort = %+v", got)
+	}
+	if got := base.Config.Plugins.GroupSummary; got.ModelArg != "/gr" || got.DataDir != "custom/summary" {
+		t.Fatalf("complete groupSummary = %+v", got)
 	}
 	after, err := os.ReadFile(completePath)
 	if err != nil {

@@ -184,3 +184,74 @@ func (g *Grok) RequireConversation(ctx context.Context, turns []Turn, effort str
 	}
 	return append([]string{header}, images...), nil
 }
+
+func (g *Grok) CompleteText(ctx context.Context, effort, prompt string) (string, time.Duration, error) {
+	if strings.TrimSpace(g.APIKey) == "" {
+		return "", 0, errors.New("Grok API key is empty")
+	}
+	if effort == "" {
+		effort = g.ReasoningEffort
+	}
+	if effort == "" {
+		effort = "medium"
+	}
+	payload, err := json.Marshal(map[string]any{
+		"model":     GrokModel,
+		"input":     []grokInput{{Role: RoleUser, Content: prompt}},
+		"reasoning": map[string]string{"effort": effort},
+		"store":     false,
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, grokEndpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+g.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	client := http.Client{
+		Transport:     essentials.HTTPClient.Transport,
+		Timeout:       3 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	started := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", time.Since(started), err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", time.Since(started), fmt.Errorf("Grok HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Status string
+		Output []struct {
+			Type, Role string
+			Content    []struct{ Type, Text string }
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+		return "", time.Since(started), err
+	}
+	elapsed := time.Since(started)
+	if result.Status != "" && result.Status != "completed" {
+		return "", elapsed, errors.New("incomplete Grok response")
+	}
+	var answer strings.Builder
+	for _, item := range result.Output {
+		if item.Type != "message" || item.Role != "assistant" {
+			continue
+		}
+		for _, part := range item.Content {
+			if part.Type == "output_text" {
+				answer.WriteString(part.Text)
+			}
+		}
+	}
+	text := strings.TrimSpace(answer.String())
+	if text == "" {
+		return "", elapsed, errors.New("missing Grok answer")
+	}
+	return text, elapsed, nil
+}

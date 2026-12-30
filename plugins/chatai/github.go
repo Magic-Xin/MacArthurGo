@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -170,6 +171,55 @@ func (c *Github) RequireConversation(ctx context.Context, conversation []TextMes
 	res = append(res, content)
 
 	return res
+}
+
+func (c *Github) CompleteText(ctx context.Context, model, prompt string) (string, time.Duration, error) {
+	if strings.TrimSpace(c.Token) == "" {
+		return "", 0, errors.New("GitHub Models token is empty")
+	}
+	if strings.TrimSpace(model) == "" {
+		return "", 0, errors.New("GitHub Models model is empty")
+	}
+	const api = "https://models.inference.ai.azure.com/chat/completions"
+	payload, err := json.Marshal(struct {
+		Messages []TextMessage `json:"messages"`
+		Model    string        `json:"model"`
+	}{
+		Messages: []TextMessage{{Role: RoleUser, Content: prompt}},
+		Model:    model,
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api, bytes.NewReader(payload))
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	started := time.Now()
+	resp, err := essentials.HTTPClient.Do(req)
+	if err != nil {
+		return "", time.Since(started), err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", time.Since(started), fmt.Errorf("GitHub Models HTTP %d", resp.StatusCode)
+	}
+	var result Results
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result); err != nil {
+		return "", time.Since(started), err
+	}
+	elapsed := time.Since(started)
+	if len(result.Choices) == 0 {
+		return "", elapsed, errors.New("GitHub Models response contained no choices")
+	}
+	_, content := splitThinkContent(result.Choices[0].Message.Content)
+	text := strings.TrimSpace(content)
+	if text == "" {
+		return "", elapsed, errors.New("GitHub Models returned no text")
+	}
+	return text, elapsed, nil
 }
 
 func splitThinkContent(content string) (string, string) {

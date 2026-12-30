@@ -5,6 +5,7 @@ import (
 	"MacArthurGo/plugins/essentials"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -90,24 +91,7 @@ func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.
 	}
 
 	config := &genai.GenerateContentConfig{
-		SafetySettings: []*genai.SafetySetting{
-			{
-				Category:  genai.HarmCategoryHateSpeech,
-				Threshold: genai.HarmBlockThresholdBlockNone,
-			},
-			{
-				Category:  genai.HarmCategoryDangerousContent,
-				Threshold: genai.HarmBlockThresholdBlockNone,
-			},
-			{
-				Category:  genai.HarmCategoryHarassment,
-				Threshold: genai.HarmBlockThresholdBlockNone,
-			},
-			{
-				Category:  genai.HarmCategorySexuallyExplicit,
-				Threshold: genai.HarmBlockThresholdBlockNone,
-			},
-		},
+		SafetySettings: geminiSafetySettings(),
 	}
 
 	config.ThinkingConfig = geminiThinkingConfig(modelName, effectiveLevel)
@@ -128,6 +112,87 @@ func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.
 	responses := formatGeminiResponse(resp, modelName, effectiveLevel)
 	responses[0] = ThinkingTime(elapsed) + "\n" + responses[0]
 	return responses, nil
+}
+
+func (g *Gemini) CompleteText(ctx context.Context, modelName string, thinkingLevel genai.ThinkingLevel, prompt string) (string, time.Duration, error) {
+	if !IsGeminiTextModel(modelName) {
+		return "", 0, fmt.Errorf("unsupported Gemini text model %q", modelName)
+	}
+	if strings.TrimSpace(g.ApiKey) == "" {
+		return "", 0, errors.New("Gemini API key is empty")
+	}
+	effectiveLevel := g.effectiveThinkingLevel(modelName, thinkingLevel)
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:      g.ApiKey,
+		Backend:     genai.BackendGeminiAPI,
+		HTTPOptions: g.httpOptions,
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	config := &genai.GenerateContentConfig{
+		SafetySettings: geminiSafetySettings(),
+		ThinkingConfig: geminiThinkingConfig(modelName, effectiveLevel),
+	}
+	contents := []*genai.Content{{Role: genai.RoleUser, Parts: []*genai.Part{{Text: prompt}}}}
+	started := time.Now()
+	resp, err := client.Models.GenerateContent(ctx, modelName, contents, config)
+	elapsed := time.Since(started)
+	if err != nil {
+		return "", elapsed, err
+	}
+	text := extractGeminiAnswerText(resp)
+	if text == "" {
+		return "", elapsed, errors.New("Gemini returned no text")
+	}
+	return text, elapsed, nil
+}
+
+func geminiSafetySettings() []*genai.SafetySetting {
+	return []*genai.SafetySetting{
+		{
+			Category:  genai.HarmCategoryHateSpeech,
+			Threshold: genai.HarmBlockThresholdBlockNone,
+		},
+		{
+			Category:  genai.HarmCategoryDangerousContent,
+			Threshold: genai.HarmBlockThresholdBlockNone,
+		},
+		{
+			Category:  genai.HarmCategoryHarassment,
+			Threshold: genai.HarmBlockThresholdBlockNone,
+		},
+		{
+			Category:  genai.HarmCategorySexuallyExplicit,
+			Threshold: genai.HarmBlockThresholdBlockNone,
+		},
+	}
+}
+
+func extractGeminiAnswerText(resp *genai.GenerateContentResponse) string {
+	if resp == nil {
+		return ""
+	}
+	var answer strings.Builder
+	for _, c := range resp.Candidates {
+		if c == nil || c.Content == nil {
+			continue
+		}
+		for _, part := range c.Content.Parts {
+			if part == nil || part.Thought {
+				continue
+			}
+			if part.Text != "" {
+				answer.WriteString(part.Text)
+			}
+		}
+		break
+	}
+	return strings.TrimSpace(answer.String())
+}
+
+func ParseGeminiThinkingLevel(value, modelName string) (genai.ThinkingLevel, bool) {
+	return parseGeminiThinkingLevel(value, modelName)
 }
 
 func IsGeminiTextModel(modelName string) bool {
