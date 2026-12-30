@@ -58,14 +58,17 @@ func newChatAIPlugin() (*essentials.Plugin, error) {
 		Model:   base.Config.Plugins.ChatAI.QWen.Model,
 		ApiKey:  base.Config.Plugins.ChatAI.QWen.APIKey,
 	}
+	geminiConfig := base.Config.Plugins.ChatAI.Gemini
 	gemini := chatai.Gemini{
-		Enabled: base.Config.Plugins.ChatAI.Gemini.Enable,
+		Enabled: geminiConfig.Enable,
 		ArgsMap: map[string]string{
-			"flash": base.Config.Plugins.ChatAI.Gemini.ArgsMap["flash"],
-			"pro":   base.Config.Plugins.ChatAI.Gemini.ArgsMap["pro"],
-			"image": base.Config.Plugins.ChatAI.Gemini.ArgsMap["image"],
+			"flash": geminiConfig.ArgsMap["flash"],
+			"pro":   geminiConfig.ArgsMap["pro"],
+			"image": geminiConfig.ArgsMap["image"],
 		},
-		ApiKey: base.Config.Plugins.ChatAI.Gemini.APIKey,
+		FlashReasoningEffort: geminiConfig.ReasoningEffort.Flash,
+		ProReasoningEffort:   geminiConfig.ReasoningEffort.Pro,
+		ApiKey:               geminiConfig.APIKey,
 	}
 	grokConfig := base.Config.Plugins.ChatAI.Grok
 	grok := chatai.Grok{
@@ -225,8 +228,12 @@ func (c *ChatAI) chatHelp(m *bot.Message) string {
 		text += fmt.Sprintf("QWen:\n%s: %s\n\n", c.QWen.Model, c.QWen.Args)
 	}
 	if c.Gemini != nil && c.Gemini.Enabled && chatProviderAllowed(m, "gemini") {
-		text += fmt.Sprintf("Gemini:\n%s: %s 可选 minimal、low、medium(默认)、high、xhigh\n%s: %s 可选 low、medium(默认)、high、xhigh\n%s: %s\n\n",
-			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], chatai.GeminiImageModel, c.Gemini.ArgsMap["image"])
+		flashDefault := strings.ToLower(string(c.Gemini.DefaultThinkingLevel(chatai.GeminiFlashModel)))
+		proDefault := strings.ToLower(string(c.Gemini.DefaultThinkingLevel(chatai.GeminiProModel)))
+		text += fmt.Sprintf("Gemini:\n%s: %s 可选 %s\n%s: %s 可选 %s\n%s: %s\n\n",
+			chatai.GeminiFlashModel, c.Gemini.ArgsMap["flash"], formatEffortOptions([]string{"minimal", "low", "medium", "high", "xhigh"}, flashDefault),
+			chatai.GeminiProModel, c.Gemini.ArgsMap["pro"], formatEffortOptions([]string{"low", "medium", "high", "xhigh"}, proDefault),
+			chatai.GeminiImageModel, c.Gemini.ArgsMap["image"])
 	}
 	if c.Grok.Enabled && chatProviderAllowed(m, "grok") {
 		text += fmt.Sprintf("Grok:\n%s: %s\n推理等级可选 low、medium、high、xhigh，默认 %s。\n\n",
@@ -418,6 +425,18 @@ func (c *ChatAI) sendChatResponseWithHistory(message *bot.Message, responses []s
 		return
 	}
 	send.Send(message, segments...)
+}
+
+func formatEffortOptions(levels []string, defaultLevel string) string {
+	formatted := make([]string, len(levels))
+	for i, level := range levels {
+		if level == defaultLevel {
+			formatted[i] = level + "(默认)"
+		} else {
+			formatted[i] = level
+		}
+	}
+	return strings.Join(formatted, "、")
 }
 
 func chatForwardSourceContent(message []bot.Segment) []bot.Segment {

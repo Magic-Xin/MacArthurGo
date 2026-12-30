@@ -121,9 +121,35 @@ func TestChatAIGeminiEffortHelp(t *testing.T) {
 	c := chatTestPlugin(t)
 	c.Gemini = &chatai.Gemini{Enabled: true, ArgsMap: map[string]string{"flash": "/gh", "pro": "/gn", "image": "/gi"}}
 	help := c.chatHelp(chatTestOrigin())
-	const want = "gemini-4-helium: /gh 可选 minimal、low、medium(默认)、high、xhigh\ngemini-4-neon: /gn 可选 low、medium(默认)、high、xhigh\n"
-	if !strings.Contains(help, want) || strings.Contains(help, "mid") {
+	const wantDefault = "gemini-4-helium: /gh 可选 minimal、low、medium(默认)、high、xhigh\ngemini-4-neon: /gn 可选 low、medium(默认)、high、xhigh\n"
+	if !strings.Contains(help, wantDefault) || strings.Contains(help, "mid") {
 		t.Fatalf("unexpected Gemini help: %s", help)
+	}
+
+	c.Gemini.FlashReasoningEffort = "minimal"
+	c.Gemini.ProReasoningEffort = "high"
+	help = c.chatHelp(chatTestOrigin())
+	const wantCustom = "gemini-4-helium: /gh 可选 minimal(默认)、low、medium、high、xhigh\ngemini-4-neon: /gn 可选 low、medium、high(默认)、xhigh\n"
+	if !strings.Contains(help, wantCustom) {
+		t.Fatalf("unexpected custom Gemini help: %s", help)
+	}
+}
+
+func TestChatAIGeminiEffortConfigWiring(t *testing.T) {
+	cfg := useChatTestConfig(t)
+	cfg.Plugins.ChatAI.Enable = true
+	cfg.Plugins.ChatAI.Gemini.Enable = true
+	cfg.Plugins.ChatAI.Gemini.ArgsMap = map[string]string{"flash": "/gh", "pro": "/gn", "image": "/gi"}
+	cfg.Plugins.ChatAI.Gemini.ReasoningEffort.Flash = "low"
+	cfg.Plugins.ChatAI.Gemini.ReasoningEffort.Pro = "xhigh"
+
+	registered, err := newChatAIPlugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := registered.Handler.(*ChatAI)
+	if c.Gemini.FlashReasoningEffort != "low" || c.Gemini.ProReasoningEffort != "xhigh" {
+		t.Fatalf("wired Gemini effort = flash:%q pro:%q", c.Gemini.FlashReasoningEffort, c.Gemini.ProReasoningEffort)
 	}
 }
 

@@ -111,8 +111,19 @@ Gemini and Grok accept up to 8 images and 20 MiB total per request, including qu
 
 - Helium (`/gh` by default) accepts `minimal`, `low`, `medium`, `high` and `xhigh`.
 - Neon (`/gn` by default) accepts `low`, `medium`, `high` and `xhigh`.
-- Both default to `medium`. Put the level immediately
-  after the command as a separate word, e.g. `/gh minimal question` or `/gn xhigh question`.
+- Configure per-model defaults under `plugins.chatAI.gemini.reasoningEffort`:
+
+```json
+{
+  "reasoningEffort": {
+    "flash": "medium",
+    "pro": "medium"
+  }
+}
+```
+
+- Missing `flash` or `pro` defaults are filled with `medium` and written back to the config file at startup. Put the level immediately
+  after the command as a separate word to override it for a single turn, e.g. `/gh minimal question` or `/gn xhigh question`.
   A level unsupported by that model remains part of the question.
 - Gemini and Grok omit the command and recognized effort from the question
   in group forwards and saved history. Each forward keeps the original sender,

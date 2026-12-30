@@ -138,7 +138,11 @@
             "pro": "/gn",
             "image": "/gi"
         },
-        "apiKey": ""
+        "apiKey": "",
+        "reasoningEffort": {
+            "flash": "medium",
+            "pro": "medium"
+        }
       },
       "grok": {
         "enable": true,

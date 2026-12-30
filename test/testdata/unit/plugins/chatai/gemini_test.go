@@ -190,6 +190,59 @@ func TestGeminiFailedRequestIncludesThinkingLevel(t *testing.T) {
 	}
 }
 
+func TestGeminiConfiguredDefaultEffortAndOverride(t *testing.T) {
+	for _, test := range []struct {
+		name, model, flashDefault, proDefault, prompt, wantPrompt string
+		wantLevel                                                 genai.ThinkingLevel
+	}{
+		{"flash configured minimal", GeminiFlashModel, "minimal", "high", "explain", "explain", genai.ThinkingLevelMinimal},
+		{"flash configured low overridden by xhigh", GeminiFlashModel, "low", "high", "xhigh explain", "explain", genai.ThinkingLevelXhigh},
+		{"pro configured high", GeminiProModel, "minimal", "high", "explain", "explain", genai.ThinkingLevelHigh},
+		{"pro configured xhigh overridden by low", GeminiProModel, "minimal", "xhigh", "low explain", "explain", genai.ThinkingLevelLow},
+		{"pro unsupported minimal keeps configured default", GeminiProModel, "minimal", "high", "minimal explain", "minimal explain", genai.ThinkingLevelHigh},
+		{"invalid configured pro minimal falls back to medium", GeminiProModel, "minimal", "minimal", "explain", "explain", genai.ThinkingLevelMedium},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Contents []*genai.Content `json:"contents"`
+					Config   struct {
+						Thinking *genai.ThinkingConfig `json:"thinkingConfig"`
+					} `json:"generationConfig"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode request: %v", err)
+					http.Error(w, "bad JSON", http.StatusBadRequest)
+					return
+				}
+				if request.Config.Thinking == nil || request.Config.Thinking.ThinkingLevel != test.wantLevel {
+					t.Errorf("thinking config = %#v, want %q", request.Config.Thinking, test.wantLevel)
+				}
+				if len(request.Contents) != 1 || len(request.Contents[0].Parts) != 1 || request.Contents[0].Parts[0].Text != test.wantPrompt {
+					t.Errorf("sent contents = %#v, want %q", request.Contents, test.wantPrompt)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}]}`))
+			}))
+			defer server.Close()
+			gemini := &Gemini{
+				ApiKey:               "test-key",
+				FlashReasoningEffort: test.flashDefault,
+				ProReasoningEffort:   test.proDefault,
+				httpOptions:          genai.HTTPOptions{BaseURL: server.URL},
+			}
+			responses, err := gemini.RequireConversation(t.Context(), []bot.Segment{bot.Text(test.prompt)}, nil, test.model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "[" + test.model + "] [" + strings.ToLower(string(test.wantLevel)) + "] answer:\nok"
+			if len(responses) != 1 || withoutTiming(t, responses[0]) != want {
+				t.Fatalf("responses = %#v, want %q", responses, want)
+			}
+		})
+	}
+}
+
 func TestGeminiImageResponsePreservesImages(t *testing.T) {
 	resp := &genai.GenerateContentResponse{Candidates: []*genai.Candidate{{Content: &genai.Content{Parts: []*genai.Part{
 		{Thought: true, Text: "hidden thought"},

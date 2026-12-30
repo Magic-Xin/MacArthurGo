@@ -23,10 +23,12 @@ const (
 var geminiThinkingArgument = regexp.MustCompile(`(?i)^\s*(minimal|low|medium|high|xhigh)(?:\s+|$)`)
 
 type Gemini struct {
-	Enabled     bool
-	ArgsMap     map[string]string
-	ApiKey      string
-	httpOptions genai.HTTPOptions
+	Enabled              bool
+	ArgsMap              map[string]string
+	FlashReasoningEffort string
+	ProReasoningEffort   string
+	ApiKey               string
+	httpOptions          genai.HTTPOptions
 }
 
 func (g *Gemini) RequireConversation(ctx context.Context, originMessage []bot.Segment, history []Turn, modelName string) ([]string, error) {
@@ -76,6 +78,7 @@ func (g *Gemini) GetResponse(ctx context.Context, parts []*genai.Part, modelName
 }
 
 func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.Content, modelName string, thinkingLevel genai.ThinkingLevel) ([]string, error) {
+	effectiveLevel := g.effectiveThinkingLevel(modelName, thinkingLevel)
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:      g.ApiKey,
 		Backend:     genai.BackendGeminiAPI,
@@ -83,7 +86,7 @@ func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.
 	})
 	if err != nil {
 		log.Printf("Gemini client error: %v", err)
-		return geminiErrorResponse(modelName, thinkingLevel, fmt.Sprintf("Gemini client error: %v", err)), err
+		return geminiErrorResponse(modelName, effectiveLevel, fmt.Sprintf("Gemini client error: %v", err)), err
 	}
 
 	config := &genai.GenerateContentConfig{
@@ -107,7 +110,7 @@ func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.
 		},
 	}
 
-	config.ThinkingConfig = geminiThinkingConfig(modelName, thinkingLevel)
+	config.ThinkingConfig = geminiThinkingConfig(modelName, effectiveLevel)
 	config.Tools = geminiTools(modelName)
 
 	if strings.Contains(modelName, "image") {
@@ -119,16 +122,65 @@ func (g *Gemini) getConversationResponse(ctx context.Context, contents []*genai.
 	elapsed := time.Since(started)
 	if err != nil {
 		log.Printf("Gemini generate error: %v", err)
-		return geminiErrorResponse(modelName, thinkingLevel, fmt.Sprintf("Gemini generate error: %v", err)), err
+		return geminiErrorResponse(modelName, effectiveLevel, fmt.Sprintf("Gemini generate error: %v", err)), err
 	}
 
-	responses := formatGeminiResponse(resp, modelName, thinkingLevel)
+	responses := formatGeminiResponse(resp, modelName, effectiveLevel)
 	responses[0] = ThinkingTime(elapsed) + "\n" + responses[0]
 	return responses, nil
 }
 
 func IsGeminiTextModel(modelName string) bool {
 	return modelName == GeminiFlashModel || modelName == GeminiProModel
+}
+
+func parseGeminiThinkingLevel(value, modelName string) (genai.ThinkingLevel, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "minimal":
+		if modelName == GeminiFlashModel {
+			return genai.ThinkingLevelMinimal, true
+		}
+		return "", false
+	case "low":
+		return genai.ThinkingLevelLow, true
+	case "medium":
+		return genai.ThinkingLevelMedium, true
+	case "high":
+		return genai.ThinkingLevelHigh, true
+	case "xhigh":
+		return genai.ThinkingLevelXhigh, true
+	default:
+		return "", false
+	}
+}
+
+func (g *Gemini) DefaultThinkingLevel(modelName string) genai.ThinkingLevel {
+	if !IsGeminiTextModel(modelName) {
+		return ""
+	}
+	var configured string
+	if g != nil {
+		switch modelName {
+		case GeminiFlashModel:
+			configured = g.FlashReasoningEffort
+		case GeminiProModel:
+			configured = g.ProReasoningEffort
+		}
+	}
+	if level, ok := parseGeminiThinkingLevel(configured, modelName); ok {
+		return level
+	}
+	return genai.ThinkingLevelMedium
+}
+
+func (g *Gemini) effectiveThinkingLevel(modelName string, requested genai.ThinkingLevel) genai.ThinkingLevel {
+	if !IsGeminiTextModel(modelName) {
+		return ""
+	}
+	if requested != "" {
+		return requested
+	}
+	return g.DefaultThinkingLevel(modelName)
 }
 
 // ParseGeminiThinking consumes only a leading selector supported by the model.

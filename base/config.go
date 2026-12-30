@@ -167,9 +167,13 @@ type Configuration struct {
 				APIKey string   `json:"apiKey"`
 			} `json:"qWen"`
 			Gemini struct {
-				Enable  bool              `json:"enable"`
-				ArgsMap map[string]string `json:"argsMap"`
-				APIKey  string            `json:"apiKey"`
+				Enable          bool              `json:"enable"`
+				ArgsMap         map[string]string `json:"argsMap"`
+				APIKey          string            `json:"apiKey"`
+				ReasoningEffort struct {
+					Flash string `json:"flash"`
+					Pro   string `json:"pro"`
+				} `json:"reasoningEffort"`
 			} `json:"gemini"`
 			Grok struct {
 				Enable          bool     `json:"enable"`
@@ -204,21 +208,26 @@ func ConfigPath(args []string) string {
 // registered. Keeping this out of init makes startup order deterministic and
 // allows packages to be tested without a local config.json.
 func LoadConfig(configPath string) error {
-	f, err := os.Open(configPath)
-	if err != nil {
-		return fmt.Errorf("open config %q: %w", configPath, err)
-	}
-	defer f.Close()
-
 	var loaded Configuration
 	loaded.Plugins.ChatAI.HistoryHours = 24
 	loaded.Plugins.PicSearch.SoutuBot.SimilarityThreshold = defaultSoutuBotSimilarityThreshold
-	decoder := json.NewDecoder(f)
-	if err := decoder.Decode(&loaded); err != nil {
-		return fmt.Errorf("decode config %q: %w", configPath, err)
-	}
-	if err := ensureJSONEOF(decoder); err != nil {
-		return fmt.Errorf("decode config %q: %w", configPath, err)
+	if err := func() error {
+		f, err := os.Open(configPath)
+		if err != nil {
+			return fmt.Errorf("open config %q: %w", configPath, err)
+		}
+		defer f.Close()
+
+		decoder := json.NewDecoder(f)
+		if err := decoder.Decode(&loaded); err != nil {
+			return fmt.Errorf("decode config %q: %w", configPath, err)
+		}
+		if err := ensureJSONEOF(decoder); err != nil {
+			return fmt.Errorf("decode config %q: %w", configPath, err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	chat := &loaded.Plugins.ChatAI
 	if chat.UserRPM == 0 {
@@ -231,8 +240,19 @@ func LoadConfig(configPath string) error {
 	if len(grok.Args) == 0 {
 		grok.Args = []string{"/gr"}
 	}
+	persist := false
 	if grok.ReasoningEffort == "" {
 		grok.ReasoningEffort = "medium"
+		persist = true
+	}
+	gemini := &chat.Gemini
+	if gemini.ReasoningEffort.Flash == "" {
+		gemini.ReasoningEffort.Flash = "medium"
+		persist = true
+	}
+	if gemini.ReasoningEffort.Pro == "" {
+		gemini.ReasoningEffort.Pro = "medium"
+		persist = true
 	}
 	if err := loaded.Validate(); err != nil {
 		return fmt.Errorf("validate config %q: %w", configPath, err)
@@ -246,6 +266,11 @@ func LoadConfig(configPath string) error {
 
 	loaded.ConfigPath = configPath
 	loaded.StartTime = time.Now().Unix()
+	if persist {
+		if err := loaded.writeConfigLocked(); err != nil {
+			return fmt.Errorf("persist config %q: %w", configPath, err)
+		}
+	}
 	Config = &loaded
 
 	log.Printf("Config %q loaded", configPath)
@@ -320,6 +345,16 @@ func (c *Configuration) Validate() error {
 	}
 	if rpm := c.Plugins.ChatAI.GroupRPM; rpm < 0 || int64(rpm) > time.Minute.Nanoseconds() {
 		return errors.New("plugins.chatAI.groupRPM is outside the supported range")
+	}
+	switch c.Plugins.ChatAI.Gemini.ReasoningEffort.Flash {
+	case "", "minimal", "low", "medium", "high", "xhigh":
+	default:
+		return errors.New("plugins.chatAI.gemini.reasoningEffort.flash must be minimal, low, medium, high or xhigh")
+	}
+	switch c.Plugins.ChatAI.Gemini.ReasoningEffort.Pro {
+	case "", "low", "medium", "high", "xhigh":
+	default:
+		return errors.New("plugins.chatAI.gemini.reasoningEffort.pro must be low, medium, high or xhigh")
 	}
 	switch c.Plugins.ChatAI.Grok.ReasoningEffort {
 	case "", "low", "medium", "high", "xhigh":

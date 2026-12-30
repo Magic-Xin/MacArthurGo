@@ -38,6 +38,23 @@ func TestLoadConfig_Valid(t *testing.T) {
 	if grok := base.Config.Plugins.ChatAI.Grok; grok.Enable || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "medium" {
 		t.Fatal("unexpected Grok defaults for existing configurations")
 	}
+	if gemini := base.Config.Plugins.ChatAI.Gemini.ReasoningEffort; gemini.Flash != "medium" || gemini.Pro != "medium" {
+		t.Fatalf("unexpected Gemini effort defaults: %+v", gemini)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted base.Configuration
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if gemini := persisted.Plugins.ChatAI.Gemini.ReasoningEffort; gemini.Flash != "medium" || gemini.Pro != "medium" {
+		t.Fatalf("missing Gemini effort defaults were not written back to config: %+v", gemini)
+	}
+	if grok := persisted.Plugins.ChatAI.Grok.ReasoningEffort; grok != "medium" {
+		t.Fatalf("missing Grok effort default was not written back to config: %q", grok)
+	}
 	if base.Config.StartTime == 0 {
 		t.Fatal("Config.StartTime was not initialized")
 	}
@@ -92,6 +109,9 @@ func TestLoadConfig_Invalid(t *testing.T) {
 		{name: "AI history", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"historyHours":-1}}}`, want: "historyHours"},
 		{name: "AI user RPM", content: `{"address":"http://localhost","plugins":{"chatAI":{"userRPM":-1}}}`, want: "chatAI.userRPM"},
 		{name: "AI group RPM", content: `{"address":"http://localhost","plugins":{"chatAI":{"groupRPM":-1}}}`, want: "chatAI.groupRPM"},
+		{name: "Gemini flash effort", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"gemini":{"reasoningEffort":{"flash":"none","pro":"medium"}}}}}`, want: "gemini.reasoningEffort.flash"},
+		{name: "Gemini pro minimal effort", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"gemini":{"reasoningEffort":{"flash":"minimal","pro":"minimal"}}}}}`, want: "gemini.reasoningEffort.pro"},
+		{name: "Gemini pro effort", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"gemini":{"reasoningEffort":{"flash":"low","pro":"none"}}}}}`, want: "gemini.reasoningEffort.pro"},
 		{name: "Grok effort", content: `{"address":"http://127.0.0.1","plugins":{"chatAI":{"grok":{"reasoningEffort":"none"}}}}`, want: "grok.reasoningEffort"},
 		{name: "jm workers", content: `{"address":"http://127.0.0.1","plugins":{"jm":{"chapterWorkers":-1}}}`, want: "jm.chapterWorkers"},
 		{name: "trailing value", content: `{"address":"http://127.0.0.1"} {}`, want: "multiple JSON values"},
@@ -203,9 +223,54 @@ func TestDefaultV2Configuration(t *testing.T) {
 	if grok := base.Config.Plugins.ChatAI.Grok; !grok.Enable || grok.APIKey != "" || len(grok.Args) != 1 || grok.Args[0] != "/gr" || grok.ReasoningEffort != "medium" {
 		t.Fatal("unexpected default Grok configuration")
 	}
+	if gemini := base.Config.Plugins.ChatAI.Gemini.ReasoningEffort; gemini.Flash != "medium" || gemini.Pro != "medium" {
+		t.Fatalf("unexpected default Gemini reasoningEffort: %+v", gemini)
+	}
 	for _, rule := range base.Config.Plugins.Corpus.Rules {
 		if rule.Reply == "" && len(rule.Segments) == 0 {
 			t.Fatal("empty sample corpus rule")
 		}
+	}
+}
+
+func TestGeminiEffortConfigPersistence(t *testing.T) {
+	old := base.Config
+	t.Cleanup(func() { base.Config = old })
+
+	// Partial config fills only the missing field with medium and persists it.
+	partialPath := writeTestConfig(t, `{"address":"http://localhost","plugins":{"chatAI":{"gemini":{"reasoningEffort":{"flash":"minimal"}},"grok":{"reasoningEffort":"high"}}}}`)
+	if err := base.LoadConfig(partialPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := base.Config.Plugins.ChatAI.Gemini.ReasoningEffort; got.Flash != "minimal" || got.Pro != "medium" {
+		t.Fatalf("partial Gemini reasoningEffort = %+v", got)
+	}
+	raw, err := os.ReadFile(partialPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted base.Configuration
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if got := persisted.Plugins.ChatAI.Gemini.ReasoningEffort; got.Flash != "minimal" || got.Pro != "medium" {
+		t.Fatalf("persisted Gemini reasoningEffort = %+v", got)
+	}
+
+	// Complete config is not rewritten on load.
+	const completeContent = `{"address":"http://localhost","plugins":{"chatAI":{"gemini":{"reasoningEffort":{"flash":"low","pro":"xhigh"}},"grok":{"reasoningEffort":"high"}}}}`
+	completePath := writeTestConfig(t, completeContent)
+	if err := base.LoadConfig(completePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := base.Config.Plugins.ChatAI.Gemini.ReasoningEffort; got.Flash != "low" || got.Pro != "xhigh" {
+		t.Fatalf("complete Gemini reasoningEffort = %+v", got)
+	}
+	after, err := os.ReadFile(completePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != completeContent {
+		t.Fatalf("complete config was unexpectedly rewritten: %s", string(after))
 	}
 }
