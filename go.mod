@@ -7,7 +7,7 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/laoin114514/jmapi v0.1.5
-	github.com/ncruces/go-sqlite3 v0.39.0
+	github.com/ncruces/go-sqlite3 v0.39.1
 	github.com/pdfcpu/pdfcpu v0.16.4
 	github.com/sashabaranov/go-openai v1.44.0
 	github.com/serpapi/serpapi-golang v1.5.0

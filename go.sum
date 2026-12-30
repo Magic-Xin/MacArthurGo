@@ -48,8 +48,8 @@ github.com/laoin114514/jmapi v0.1.5 h1:3UQDEbVX2J071Liv65XJ4SMP7iVHLcrZv5nL63iGq
 github.com/laoin114514/jmapi v0.1.5/go.mod h1:d9esinEMGFEJmLCBx8U97b4FIlisYvTBs8GnR18zfWU=
 github.com/mattn/go-runewidth v0.0.34 h1:/ycPEArDBhLjLY+ftw9LkAbJXvsBNDvDxKDDDHE6mOk=
 github.com/mattn/go-runewidth v0.0.34/go.mod h1:3qAiGCV4Koz/yuveO58qUefmUTRm8r0IGEXZ9jeHp/8=
-github.com/ncruces/go-sqlite3 v0.39.0 h1:5cwfq3dsCPAo0DZBKALA3r4KEaxjxTHwddi/Lqq3Bro=
-github.com/ncruces/go-sqlite3 v0.39.0/go.mod h1:GizfQbcbzxtQFuxwUNRC5nmQCWmLJVC6qqgq1W4XqeU=
+github.com/ncruces/go-sqlite3 v0.39.1 h1:C6L5lBjRNhfINJcFAoNnmpuNEkIzp/G5FV8aKaY2HJo=
+github.com/ncruces/go-sqlite3 v0.39.1/go.mod h1:fYxDWJPGLdUNXIw/gKJeDh/WitmP8bAvxbhYVofLxYc=
 github.com/ncruces/go-sqlite3-wasm/v6 v6.9.35500 h1:USXks6JNl/MeS/gIK03F3Vt5ThGursnhc85WW8SeupU=
 github.com/ncruces/go-sqlite3-wasm/v6 v6.9.35500/go.mod h1:9A+O36oo8SNuTjHoF0dlFVyDHo6OsWHIV4xqedDlfr8=
 github.com/ncruces/julianday v1.0.0 h1:fH0OKwa7NWvniGQtxdJRxAgkBMolni2BjDHaWTxqt7M=
