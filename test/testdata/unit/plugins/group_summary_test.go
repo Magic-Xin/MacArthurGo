@@ -23,6 +23,9 @@ import (
 )
 
 type summaryCall struct {
+	group    int64
+	seq      int64
+	reaction rune
 	cursor   int64
 	parts    []bot.Segment
 	page     chan bot.HistoryPage
@@ -30,7 +33,17 @@ type summaryCall struct {
 }
 type summaryAPI struct {
 	bot.API
-	calls chan summaryCall
+	calls    chan summaryCall
+	reactErr error
+}
+
+func (a *summaryAPI) React(ctx context.Context, group, seq int64, emoji rune) error {
+	select {
+	case a.calls <- summaryCall{group: group, seq: seq, reaction: emoji}:
+		return a.reactErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (a *summaryAPI) Send(ctx context.Context, target bot.Target, parts []bot.Segment) (bot.Receipt, error) {
@@ -77,9 +90,10 @@ func summaryReplyText(call summaryCall) string {
 	return ""
 }
 func expectSummaryStarted(t *testing.T, send <-chan summaryCall) {
+	t.Helper()
 	call := summaryAction(t, send)
-	if len(call.parts) < 2 || call.parts[0].Seq != 321 || !strings.Contains(summaryReplyText(call), "正在读取群聊记录") {
-		t.Fatal(call)
+	if call.reaction != '👀' || call.seq != 321 || len(call.parts) != 0 {
+		t.Fatalf("expected 👀 reaction on seq 321, got %+v", call)
 	}
 }
 func summaryForwardContents(t *testing.T, call summaryCall) []bot.Segment {
@@ -131,7 +145,7 @@ func replyHistory(t *testing.T, call summaryCall, messages []bot.Message, cursor
 
 func newTestGroupSummary(t *testing.T, dir string, clock *atomic.Int64, captured chan<- []summaryMessage) *GroupSummary {
 	t.Helper()
-	plugin, err := newGroupSummary(dir, nil, nil, func(_ context.Context, lines []summaryMessage) (summaryResult, error) {
+	plugin, err := newGroupSummary(dir, summaryModel{label: "[gemini-4-helium] [medium]"}, nil, func(_ context.Context, lines []summaryMessage) (summaryResult, error) {
 		captured <- lines
 		return summaryResult{APIElapsed: 12340 * time.Millisecond, Summary: "**话题：测试**", Roast: "**大家**讨论得很认真。转头又跑题了！"}, nil
 	})
@@ -188,7 +202,7 @@ func TestGroupSummaryHighDemand(t *testing.T) {
 	previous := base.Config
 	base.Config = &base.Configuration{Admin: 1}
 	t.Cleanup(func() { base.Config = previous })
-	plugin, err := newGroupSummary(t.TempDir(), nil, nil, func(context.Context, []summaryMessage) (summaryResult, error) {
+	plugin, err := newGroupSummary(t.TempDir(), summaryModel{}, nil, func(context.Context, []summaryMessage) (summaryResult, error) {
 		return summaryResult{}, genai.APIError{Code: 503, Message: "This model is currently experiencing high demand.", Status: "UNAVAILABLE"}
 	})
 	if err != nil {
@@ -258,7 +272,7 @@ func TestGroupSummaryTimeWindowAndRoast(t *testing.T) {
 		t.Errorf("header type = %q", contents[0].Type)
 	}
 	header := contents[0].Text
-	if !strings.HasPrefix(header, "(已深度思考 12.3 秒)\n") || !strings.Contains(header, "2026-09-23 19:00 - 2026-09-23 19:59") || !strings.Contains(header, "共 2 条消息（北京时间 UTC+8）") {
+	if !strings.HasPrefix(header, "(已深度思考 12.3 秒)\n[gemini-4-helium] [medium]\n") || !strings.Contains(header, "2026-09-23 19:00 - 2026-09-23 19:59") || !strings.Contains(header, "共 2 条消息（北京时间 UTC+8）") {
 		t.Errorf("header = %q", header)
 	}
 	if contents[1].Type != "text" || contents[1].Text != "*话题：测试*" {
@@ -397,7 +411,7 @@ func TestGroupSummaryMigratesOldState(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	plugin, err := newGroupSummary(dir, nil, nil, func(context.Context, []summaryMessage) (summaryResult, error) {
+	plugin, err := newGroupSummary(dir, summaryModel{}, nil, func(context.Context, []summaryMessage) (summaryResult, error) {
 		return summaryResult{}, nil
 	})
 	if err != nil {
@@ -570,11 +584,25 @@ func testSummaryChatAIConfig() *base.Configuration {
 }
 
 func TestResolveGroupSummaryModel(t *testing.T) {
-	for _, valid := range []string{"/gh", "/gh minimal", "/gn", "/gn xhigh", "/gr", "/gr high", "/c", "/q", "/4o", "/r1"} {
-		t.Run("valid_"+valid, func(t *testing.T) {
-			completer, err := resolveGroupSummaryModel(valid, testSummaryChatAIConfig())
-			if err != nil || completer == nil {
-				t.Fatalf("resolveGroupSummaryModel(%q) = %v, %v", valid, completer != nil, err)
+	for _, valid := range []struct {
+		arg       string
+		wantLabel string
+	}{
+		{"/gh", "[gemini-4-helium] [medium]"},
+		{"/gh minimal", "[gemini-4-helium] [minimal]"},
+		{"/gn", "[gemini-4-neon] [high]"},
+		{"/gn xhigh", "[gemini-4-neon] [xhigh]"},
+		{"/gr", "[grok-4.7-latest] [low]"},
+		{"/gr high", "[grok-4.7-latest] [high]"},
+		{"/c", "[gpt-4o-mini]"},
+		{"/q", "[qwen-max]"},
+		{"/4o", "[gpt-4o]"},
+		{"/r1", "[DeepSeek-R1]"},
+	} {
+		t.Run("valid_"+valid.arg, func(t *testing.T) {
+			model, err := resolveGroupSummaryModel(valid.arg, testSummaryChatAIConfig())
+			if err != nil || model.complete == nil || model.label != valid.wantLabel {
+				t.Fatalf("resolveGroupSummaryModel(%q) = label:%q complete:%v err:%v, want label %q", valid.arg, model.label, model.complete != nil, err, valid.wantLabel)
 			}
 		})
 	}
@@ -607,9 +635,9 @@ func TestResolveGroupSummaryModel(t *testing.T) {
 			if tc.mutate != nil {
 				tc.mutate(cfg)
 			}
-			completer, err := resolveGroupSummaryModel(tc.arg, cfg)
-			if completer != nil || !errors.Is(err, errInvalidSummaryModel) || !strings.Contains(err.Error(), tc.wantPart) {
-				t.Fatalf("resolveGroupSummaryModel(%q) = %v, %v; want %q", tc.arg, completer != nil, err, tc.wantPart)
+			model, err := resolveGroupSummaryModel(tc.arg, cfg)
+			if model.complete != nil || !errors.Is(err, errInvalidSummaryModel) || !strings.Contains(err.Error(), tc.wantPart) {
+				t.Fatalf("resolveGroupSummaryModel(%q) = %v, %v; want %q", tc.arg, model.complete != nil, err, tc.wantPart)
 			}
 		})
 	}
@@ -667,11 +695,11 @@ func TestGroupSummaryModelArgGrokAndFailureHandling(t *testing.T) {
 	})
 
 	dir := t.TempDir()
-	completer, modelErr := resolveGroupSummaryModel("/gr high", cfg)
+	model, modelErr := resolveGroupSummaryModel("/gr high", cfg)
 	if modelErr != nil {
 		t.Fatal(modelErr)
 	}
-	plugin, err := newGroupSummary(dir, completer, modelErr, nil)
+	plugin, err := newGroupSummary(dir, model, modelErr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -686,6 +714,9 @@ func TestGroupSummaryModelArgGrokAndFailureHandling(t *testing.T) {
 	expectSummaryStarted(t, send)
 	replyHistory(t, summaryAction(t, send), []bot.Message{historyMessage(700, 1, time.Now().Unix()-60, "聊聊新版本")})
 	contents := summaryForwardContents(t, summaryAction(t, send))
+	if !strings.Contains(contents[0].Text, "\n[grok-4.7-latest] [high]\n本次总结消息时间段为 ") {
+		t.Fatalf("unexpected Grok summary header: %q", contents[0].Text)
+	}
 	if contents[1].Text != "话题总结正文" || contents[2].Text != "AI 锐评：这是一条犀利锐评。" {
 		t.Fatalf("unexpected Grok summary output: %#v", contents)
 	}
@@ -706,11 +737,11 @@ func TestGroupSummaryModelArgGrokAndFailureHandling(t *testing.T) {
 
 	// Reopening the same DB with an invalid modelArg rejects both enable (new group)
 	// and manual trigger (already-enabled group) without fetching history.
-	badCompleter, badErr := resolveGroupSummaryModel("/gi", cfg)
+	badModel, badErr := resolveGroupSummaryModel("/gi", cfg)
 	if !errors.Is(badErr, errInvalidSummaryModel) {
 		t.Fatalf("expected invalid model error for /gi, got %v", badErr)
 	}
-	reopened, err := newGroupSummary(dir, badCompleter, badErr, nil)
+	reopened, err := newGroupSummary(dir, badModel, badErr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -723,6 +754,30 @@ func TestGroupSummaryModelArgGrokAndFailureHandling(t *testing.T) {
 	reopened.ReceiveMessage(summaryCommand(700, 1, "1h"), session)
 	if got := summaryReplyText(summaryAction(t, send)); got != groupSummaryModelConfigMessage {
 		t.Fatalf("invalid model trigger reply = %q", got)
+	}
+}
+
+func TestGroupSummaryReactionFailureDoesNotBlockSummary(t *testing.T) {
+	previousConfig := base.Config
+	base.Config = &base.Configuration{Admin: 1}
+	t.Cleanup(func() { base.Config = previousConfig })
+	var clock atomic.Int64
+	clock.Store(time.Now().Unix())
+	captured := make(chan []summaryMessage, 1)
+	plugin := newTestGroupSummary(t, t.TempDir(), &clock, captured)
+	send := make(chan summaryCall, 10)
+	session := bot.Session{Ctx: t.Context(), API: &summaryAPI{calls: send, reactErr: errors.New("reaction rejected")}}
+	plugin.Start(session)
+	defer plugin.Stop()
+	plugin.ReceiveMessage(summaryCommand(800, 1, "enable"), session)
+	summaryAction(t, send)
+	plugin.ReceiveMessage(summaryCommand(800, 1, "1h"), session)
+	expectSummaryStarted(t, send)
+	replyHistory(t, summaryAction(t, send), []bot.Message{historyMessage(800, 1, clock.Load()-60, "正常总结")})
+	<-captured
+	contents := summaryForwardContents(t, summaryAction(t, send))
+	if contents[1].Text != "*话题：测试*" {
+		t.Fatalf("unexpected summary after failed reaction: %#v", contents)
 	}
 }
 

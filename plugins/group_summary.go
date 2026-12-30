@@ -57,6 +57,10 @@ type summaryResult struct {
 
 type summaryFunc func(context.Context, []summaryMessage) (summaryResult, error)
 type summaryCompleter func(context.Context, string) (string, time.Duration, error)
+type summaryModel struct {
+	label    string
+	complete summaryCompleter
+}
 
 type summarySelection struct {
 	hours int
@@ -89,6 +93,7 @@ type groupSummaryState struct {
 type GroupSummary struct {
 	mu         sync.Mutex
 	db         *sql.DB
+	modelLabel string
 	modelErr   error
 	summarize  summaryFunc
 	now        func() time.Time
@@ -104,11 +109,11 @@ type GroupSummary struct {
 
 func registerGroupSummary() error {
 	cfg := base.Config.Plugins.GroupSummary
-	completer, modelErr := resolveGroupSummaryModel(cfg.ModelArg, base.Config)
+	model, modelErr := resolveGroupSummaryModel(cfg.ModelArg, base.Config)
 	if modelErr != nil {
 		log.Printf("Group summary modelArg %q unavailable: %v", cfg.ModelArg, modelErr)
 	}
-	plugin, err := newGroupSummary(cfg.DataDir, completer, modelErr, nil)
+	plugin, err := newGroupSummary(cfg.DataDir, model, modelErr, nil)
 	if err != nil {
 		return err
 	}
@@ -122,7 +127,7 @@ func registerGroupSummary() error {
 	})
 }
 
-func newGroupSummary(dir string, completer summaryCompleter, modelErr error, summarize summaryFunc) (*GroupSummary, error) {
+func newGroupSummary(dir string, model summaryModel, modelErr error, summarize summaryFunc) (*GroupSummary, error) {
 	if strings.TrimSpace(dir) == "" {
 		dir = base.DefaultGroupSummaryDir
 	}
@@ -150,14 +155,15 @@ func newGroupSummary(dir string, completer summaryCompleter, modelErr error, sum
 		return nil, fmt.Errorf("migrate group summary database: %w", err)
 	}
 	plugin := &GroupSummary{
-		db:       db,
-		modelErr: modelErr,
-		now:      time.Now,
-		inFlight: make(map[int64]*summaryJob),
+		db:         db,
+		modelLabel: model.label,
+		modelErr:   modelErr,
+		now:        time.Now,
+		inFlight:   make(map[int64]*summaryJob),
 	}
 	if summarize != nil {
 		plugin.summarize = summarize
-	} else if modelErr != nil || completer == nil {
+	} else if modelErr != nil || model.complete == nil {
 		if plugin.modelErr == nil {
 			plugin.modelErr = fmt.Errorf("%w: model completer is nil", errInvalidSummaryModel)
 		}
@@ -166,7 +172,7 @@ func newGroupSummary(dir string, completer summaryCompleter, modelErr error, sum
 		}
 	} else {
 		plugin.summarize = func(ctx context.Context, lines []summaryMessage) (summaryResult, error) {
-			return summarizeGroupWithCompleter(ctx, completer, lines)
+			return summarizeGroupWithCompleter(ctx, model.complete, lines)
 		}
 	}
 	return plugin, nil
@@ -379,8 +385,8 @@ func (g *GroupSummary) triggerManual(message *bot.Message, send bot.Session, sel
 		send.Reply(message, bot.Text(response))
 		return
 	}
-	// Queue the reply before the history request so users see that work started.
-	send.Reply(message, bot.Text("收到，正在读取群聊记录并生成总结，请稍候"))
+	// Acknowledge the command before fetching history so users see that work started.
+	send.Acknowledge(message)
 	go g.runSummaryJob(job)
 }
 
@@ -576,7 +582,11 @@ func (g *GroupSummary) runSummaryJob(job *summaryJob) {
 	}
 	start := formatGroupSummaryTime(job.lines[0].Time)
 	end := formatGroupSummaryTime(job.lines[len(job.lines)-1].Time)
-	header := chatai.ThinkingTime(result.APIElapsed) + "\n" + fmt.Sprintf("本次总结消息时间段为 %s - %s，共 %d 条消息（北京时间 UTC+8）", start, end, len(job.lines))
+	header := chatai.ThinkingTime(result.APIElapsed)
+	if g.modelLabel != "" {
+		header += "\n" + g.modelLabel
+	}
+	header += "\n" + fmt.Sprintf("本次总结消息时间段为 %s - %s，共 %d 条消息（北京时间 UTC+8）", start, end, len(job.lines))
 	botID, botName := essentials.Info.ForwardSender(job.selfID)
 	var nodes []bot.Node
 	for _, text := range []string{header, simplifySummaryMarkdown(result.Summary), "AI 锐评：" + trimRoastSentences(result.Roast)} {
@@ -604,16 +614,16 @@ func trimRoastSentences(roast string) string {
 	return roast
 }
 
-func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summaryCompleter, error) {
+func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summaryModel, error) {
 	if cfg == nil {
-		return nil, fmt.Errorf("%w: configuration is nil", errInvalidSummaryModel)
+		return summaryModel{}, fmt.Errorf("%w: configuration is nil", errInvalidSummaryModel)
 	}
 	fields := strings.Fields(modelArg)
 	if len(fields) == 0 {
-		return nil, fmt.Errorf("%w: modelArg is empty", errInvalidSummaryModel)
+		return summaryModel{}, fmt.Errorf("%w: modelArg is empty", errInvalidSummaryModel)
 	}
 	if len(fields) > 2 {
-		return nil, fmt.Errorf("%w: %q has too many arguments", errInvalidSummaryModel, modelArg)
+		return summaryModel{}, fmt.Errorf("%w: %q has too many arguments", errInvalidSummaryModel, modelArg)
 	}
 	command := fields[0]
 	effortArg := ""
@@ -635,21 +645,21 @@ func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summary
 			case "pro":
 				modelName = chatai.GeminiProModel
 			case "image":
-				return nil, fmt.Errorf("%w: %q maps to image model %s, which cannot summarize text", errInvalidSummaryModel, command, chatai.GeminiImageModel)
+				return summaryModel{}, fmt.Errorf("%w: %q maps to image model %s, which cannot summarize text", errInvalidSummaryModel, command, chatai.GeminiImageModel)
 			default:
-				return nil, fmt.Errorf("%w: unsupported Gemini key %q for %q", errInvalidSummaryModel, key, command)
+				return summaryModel{}, fmt.Errorf("%w: unsupported Gemini key %q for %q", errInvalidSummaryModel, key, command)
 			}
 			var level genai.ThinkingLevel
 			if effortArg != "" {
 				parsed, valid := chatai.ParseGeminiThinkingLevel(effortArg, modelName)
 				if !valid {
-					return nil, fmt.Errorf("%w: unsupported Gemini effort %q for %s", errInvalidSummaryModel, effortArg, modelName)
+					return summaryModel{}, fmt.Errorf("%w: unsupported Gemini effort %q for %s", errInvalidSummaryModel, effortArg, modelName)
 				}
 				level = parsed
 			}
 			apiKey := strings.TrimSpace(chat.Gemini.APIKey)
 			if apiKey == "" {
-				return nil, fmt.Errorf("%w: Gemini apiKey is empty for %q", errInvalidSummaryModel, command)
+				return summaryModel{}, fmt.Errorf("%w: Gemini apiKey is empty for %q", errInvalidSummaryModel, command)
 			}
 			gemini := &chatai.Gemini{
 				Enabled:              true,
@@ -657,8 +667,15 @@ func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summary
 				ProReasoningEffort:   chat.Gemini.ReasoningEffort.Pro,
 				ApiKey:               apiKey,
 			}
-			return func(ctx context.Context, prompt string) (string, time.Duration, error) {
-				return gemini.CompleteText(ctx, modelName, level, prompt)
+			effectiveLevel := level
+			if effectiveLevel == "" {
+				effectiveLevel = gemini.DefaultThinkingLevel(modelName)
+			}
+			return summaryModel{
+				label: fmt.Sprintf("[%s] [%s]", modelName, strings.ToLower(string(effectiveLevel))),
+				complete: func(ctx context.Context, prompt string) (string, time.Duration, error) {
+					return gemini.CompleteText(ctx, modelName, level, prompt)
+				},
 			}, nil
 		}
 	}
@@ -675,20 +692,26 @@ func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summary
 				case "low", "medium", "high", "xhigh":
 					effort = effortArg
 				default:
-					return nil, fmt.Errorf("%w: unsupported Grok effort %q", errInvalidSummaryModel, effortArg)
+					return summaryModel{}, fmt.Errorf("%w: unsupported Grok effort %q", errInvalidSummaryModel, effortArg)
 				}
+			}
+			if effort == "" {
+				effort = "medium"
 			}
 			apiKey := strings.TrimSpace(chat.Grok.APIKey)
 			if apiKey == "" {
-				return nil, fmt.Errorf("%w: Grok apiKey is empty for %q", errInvalidSummaryModel, command)
+				return summaryModel{}, fmt.Errorf("%w: Grok apiKey is empty for %q", errInvalidSummaryModel, command)
 			}
 			grok := &chatai.Grok{
 				Enabled:         true,
 				APIKey:          apiKey,
 				ReasoningEffort: chat.Grok.ReasoningEffort,
 			}
-			return func(ctx context.Context, prompt string) (string, time.Duration, error) {
-				return grok.CompleteText(ctx, effort, prompt)
+			return summaryModel{
+				label: fmt.Sprintf("[%s] [%s]", chatai.GrokModel, effort),
+				complete: func(ctx context.Context, prompt string) (string, time.Duration, error) {
+					return grok.CompleteText(ctx, effort, prompt)
+				},
 			}, nil
 		}
 	}
@@ -700,19 +723,22 @@ func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summary
 			}
 		} else {
 			if effortArg != "" {
-				return nil, fmt.Errorf("%w: ChatGPT command %q does not accept effort %q", errInvalidSummaryModel, command, effortArg)
+				return summaryModel{}, fmt.Errorf("%w: ChatGPT command %q does not accept effort %q", errInvalidSummaryModel, command, effortArg)
 			}
 			apiKey := strings.TrimSpace(chat.ChatGPT.APIKey)
 			model := strings.TrimSpace(chat.ChatGPT.Model)
 			if apiKey == "" || model == "" {
-				return nil, fmt.Errorf("%w: ChatGPT apiKey or model is empty for %q", errInvalidSummaryModel, command)
+				return summaryModel{}, fmt.Errorf("%w: ChatGPT apiKey or model is empty for %q", errInvalidSummaryModel, command)
 			}
 			chatGPT := &chatai.ChatGPT{
 				Enabled: true,
 				Model:   model,
 				ApiKey:  apiKey,
 			}
-			return chatGPT.CompleteText, nil
+			return summaryModel{
+				label:    fmt.Sprintf("[%s]", model),
+				complete: chatGPT.CompleteText,
+			}, nil
 		}
 	}
 
@@ -723,19 +749,22 @@ func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summary
 			}
 		} else {
 			if effortArg != "" {
-				return nil, fmt.Errorf("%w: QWen command %q does not accept effort %q", errInvalidSummaryModel, command, effortArg)
+				return summaryModel{}, fmt.Errorf("%w: QWen command %q does not accept effort %q", errInvalidSummaryModel, command, effortArg)
 			}
 			apiKey := strings.TrimSpace(chat.QWen.APIKey)
 			model := strings.TrimSpace(chat.QWen.Model)
 			if apiKey == "" || model == "" {
-				return nil, fmt.Errorf("%w: QWen apiKey or model is empty for %q", errInvalidSummaryModel, command)
+				return summaryModel{}, fmt.Errorf("%w: QWen apiKey or model is empty for %q", errInvalidSummaryModel, command)
 			}
 			qWen := &chatai.QWen{
 				Enabled: true,
 				Model:   model,
 				ApiKey:  apiKey,
 			}
-			return qWen.CompleteText, nil
+			return summaryModel{
+				label:    fmt.Sprintf("[%s]", model),
+				complete: qWen.CompleteText,
+			}, nil
 		}
 	}
 
@@ -746,30 +775,33 @@ func resolveGroupSummaryModel(modelArg string, cfg *base.Configuration) (summary
 			}
 		} else {
 			if effortArg != "" {
-				return nil, fmt.Errorf("%w: GitHub Models command %q does not accept effort %q", errInvalidSummaryModel, command, effortArg)
+				return summaryModel{}, fmt.Errorf("%w: GitHub Models command %q does not accept effort %q", errInvalidSummaryModel, command, effortArg)
 			}
 			model, valid := githubModelName(key)
 			if !valid {
-				return nil, fmt.Errorf("%w: unsupported GitHub Models key %q for %q", errInvalidSummaryModel, key, command)
+				return summaryModel{}, fmt.Errorf("%w: unsupported GitHub Models key %q for %q", errInvalidSummaryModel, key, command)
 			}
 			token := strings.TrimSpace(chat.Github.Token)
 			if token == "" {
-				return nil, fmt.Errorf("%w: GitHub Models token is empty for %q", errInvalidSummaryModel, command)
+				return summaryModel{}, fmt.Errorf("%w: GitHub Models token is empty for %q", errInvalidSummaryModel, command)
 			}
 			github := &chatai.Github{
 				Enabled: true,
 				Token:   token,
 			}
-			return func(ctx context.Context, prompt string) (string, time.Duration, error) {
-				return github.CompleteText(ctx, model, prompt)
+			return summaryModel{
+				label: fmt.Sprintf("[%s]", model),
+				complete: func(ctx context.Context, prompt string) (string, time.Duration, error) {
+					return github.CompleteText(ctx, model, prompt)
+				},
 			}, nil
 		}
 	}
 
 	if disabledProvider != "" {
-		return nil, fmt.Errorf("%w: provider %s is disabled for %q", errInvalidSummaryModel, disabledProvider, command)
+		return summaryModel{}, fmt.Errorf("%w: provider %s is disabled for %q", errInvalidSummaryModel, disabledProvider, command)
 	}
-	return nil, fmt.Errorf("%w: unknown model command %q", errInvalidSummaryModel, command)
+	return summaryModel{}, fmt.Errorf("%w: unknown model command %q", errInvalidSummaryModel, command)
 }
 
 func summarizeGroupWithCompleter(ctx context.Context, complete summaryCompleter, lines []summaryMessage) (summaryResult, error) {
